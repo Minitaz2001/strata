@@ -1,0 +1,676 @@
+{
+  "outside": 0,
+  "u": {
+    "inside": 1.5,
+    "outside": 0.35,
+    "door": 2,
+    "virtual": 8
+  },
+  "params": {
+    "kitchen": 5400,
+    "bath": 6288
+  },
+  "rooms": [
+    {
+      "id": "A102",
+      "name": "Living Room",
+      "guid": "0BTBFw6f90Nfh9rP1dlXr2",
+      "net": 27.66,
+      "temp": 20,
+      "boxes": [
+        [
+          417,
+          617,
+          0,
+          6288,
+          "kitchen",
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "A103",
+      "name": "Kitchen",
+      "guid": "0BTBFw6f90Nfh9rP1dlXr$",
+      "net": 12.95,
+      "temp": 18,
+      "boxes": [
+        [
+          417,
+          "kitchen",
+          0,
+          6288,
+          7692,
+          3100
+        ],
+        [
+          417,
+          7692,
+          0,
+          4400,
+          8213,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "A104",
+      "name": "Bathroom 1",
+      "guid": "0BTBFw6f90Nfh9rP1dlXru",
+      "net": 3.16,
+      "temp": 22,
+      "boxes": [
+        [
+          4400,
+          7692,
+          0,
+          "bath",
+          9987,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "A101",
+      "name": "Foyer",
+      "guid": "0BTBFw6f90Nfh9rP1dlXrr",
+      "net": 15.59,
+      "temp": null,
+      "boxes": [
+        [
+          6288,
+          617,
+          0,
+          8383,
+          6175,
+          3100
+        ],
+        [
+          6288,
+          6175,
+          0,
+          7369,
+          7692,
+          3100
+        ],
+        [
+          "bath",
+          7692,
+          0,
+          7369,
+          9987,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "A105",
+      "name": "Stair",
+      "guid": "10mjSDZJj9gPS2PrQaxa3z",
+      "net": 3.8,
+      "temp": null,
+      "boxes": [
+        [
+          7369,
+          6175,
+          0,
+          8383,
+          9987,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "A203",
+      "name": "Bedroom 2",
+      "guid": "0BTBFw6f90Nfh9rP1dlXrb",
+      "net": 22.04,
+      "temp": 20,
+      "boxes": [
+        [
+          4400,
+          617,
+          3100,
+          6356,
+          6958,
+          6200
+        ],
+        [
+          6356,
+          617,
+          3100,
+          8383,
+          6388,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "A202",
+      "name": "Bedroom 1",
+      "guid": "0BTBFw6f90Nfh9rP1dlXrc",
+      "net": 22.04,
+      "temp": 20,
+      "boxes": [
+        [
+          4400,
+          11272,
+          3100,
+          6356,
+          17583,
+          6200
+        ],
+        [
+          6356,
+          11812,
+          3100,
+          8383,
+          17583,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "A204",
+      "name": "Bathroom 2",
+      "guid": "0BTBFw6f90Nfh9rP1dlXre",
+      "net": 4.73,
+      "temp": 22,
+      "boxes": [
+        [
+          4400,
+          6958,
+          3100,
+          6356,
+          10217,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "A205",
+      "name": "Utility",
+      "guid": "2gRXFgjRn2HPE$YoDLX3FV",
+      "net": 1.42,
+      "temp": null,
+      "boxes": [
+        [
+          4400,
+          10217,
+          3100,
+          6356,
+          11272,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "A201",
+      "name": "Hallway",
+      "guid": "0BTBFw6f90Nfh9rP1dlXri",
+      "net": 6.89,
+      "temp": null,
+      "boxes": [
+        [
+          6356,
+          6388,
+          3100,
+          8383,
+          11812,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "B102",
+      "name": "Living Room",
+      "guid": "0BTBFw6f90Nfh9rP1dl_CZ",
+      "net": 27.66,
+      "temp": 20,
+      "boxes": [
+        [
+          2512,
+          12800,
+          0,
+          8383,
+          17583,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "B103",
+      "name": "Kitchen",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3S",
+      "net": 12.95,
+      "temp": 18,
+      "boxes": [
+        [
+          2512,
+          10508,
+          0,
+          8383,
+          12800,
+          3100
+        ],
+        [
+          4400,
+          9987,
+          0,
+          8383,
+          10508,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "B104",
+      "name": "Bathroom 1",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3P",
+      "net": 3.16,
+      "temp": 22,
+      "boxes": [
+        [
+          2512,
+          8213,
+          0,
+          4400,
+          10508,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "B101",
+      "name": "Foyer",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3Q",
+      "net": 15.59,
+      "temp": null,
+      "boxes": [
+        [
+          417,
+          12025,
+          0,
+          2512,
+          17583,
+          3100
+        ],
+        [
+          1431,
+          10508,
+          0,
+          2512,
+          12025,
+          3100
+        ],
+        [
+          1431,
+          8213,
+          0,
+          2512,
+          10508,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "B105",
+      "name": "Room",
+      "guid": "10mjSDZJj9gPS2PrQaxa4o",
+      "net": 3.8,
+      "temp": null,
+      "boxes": [
+        [
+          417,
+          8213,
+          0,
+          1431,
+          12025,
+          3100
+        ]
+      ]
+    },
+    {
+      "id": "B203",
+      "name": "Bedroom 2",
+      "guid": "0BTBFw6f90Nfh9rP1dl_39",
+      "net": 22.04,
+      "temp": 20,
+      "boxes": [
+        [
+          2444,
+          11242,
+          3100,
+          4400,
+          17583,
+          6200
+        ],
+        [
+          417,
+          11812,
+          3100,
+          2444,
+          17583,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "B202",
+      "name": "Bedroom 1",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3A",
+      "net": 22.04,
+      "temp": 20,
+      "boxes": [
+        [
+          2444,
+          617,
+          3100,
+          4400,
+          6928,
+          6200
+        ],
+        [
+          417,
+          617,
+          3100,
+          2444,
+          6388,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "B204",
+      "name": "Bathroom 2",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3C",
+      "net": 4.76,
+      "temp": 22,
+      "boxes": [
+        [
+          2444,
+          7983,
+          3100,
+          4400,
+          11242,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "B205",
+      "name": "Utility",
+      "guid": "2gRXFgjRn2HPE$YoDLX3FC",
+      "net": 1.4,
+      "temp": null,
+      "boxes": [
+        [
+          2444,
+          6928,
+          3100,
+          4400,
+          7983,
+          6200
+        ]
+      ]
+    },
+    {
+      "id": "B201",
+      "name": "Hallway",
+      "guid": "0BTBFw6f90Nfh9rP1dl_3G",
+      "net": 6.89,
+      "temp": null,
+      "boxes": [
+        [
+          417,
+          6388,
+          3100,
+          2444,
+          11812,
+          6200
+        ]
+      ]
+    }
+  ],
+  "doors": [
+    {
+      "id": "D146596",
+      "rooms": [
+        "A101",
+        "OUT"
+      ],
+      "axis": "x",
+      "at": 8383,
+      "from": 1197,
+      "to": 2447,
+      "bottom": 0,
+      "top": 2010,
+      "guid": "1hOSvn6df7F8_7GcBWlRGQ"
+    },
+    {
+      "id": "D146678",
+      "rooms": [
+        "B101",
+        "OUT"
+      ],
+      "axis": "x",
+      "at": 417,
+      "from": 15753,
+      "to": 17003,
+      "bottom": 0,
+      "top": 2010,
+      "guid": "1hOSvn6df7F8_7GcBWlRH8"
+    },
+    {
+      "id": "D171975",
+      "rooms": [
+        "A102",
+        "OUT"
+      ],
+      "axis": "y",
+      "at": 617,
+      "from": 5352,
+      "to": 6165,
+      "bottom": 0,
+      "top": 2420,
+      "guid": "1s1jVhK8z0pgKYcr9jt7AB"
+    },
+    {
+      "id": "D171853",
+      "rooms": [
+        "B102",
+        "OUT"
+      ],
+      "axis": "y",
+      "at": 17583,
+      "from": 2635,
+      "to": 3448,
+      "bottom": 0,
+      "top": 2420,
+      "guid": "1s1jVhK8z0pgKYcr9jt781"
+    },
+    {
+      "id": "D150173",
+      "rooms": [
+        "A101",
+        "A104"
+      ],
+      "axis": "x",
+      "at": "bath",
+      "from": 7947,
+      "to": 8709,
+      "bottom": 0,
+      "top": 2032,
+      "guid": "1hOSvn6df7F8_7GcBWlS8Z"
+    },
+    {
+      "id": "D150257",
+      "rooms": [
+        "B101",
+        "B104"
+      ],
+      "axis": "x",
+      "at": 2512,
+      "from": 9489,
+      "to": 10251,
+      "bottom": 0,
+      "top": 2032,
+      "guid": "1hOSvn6df7F8_7GcBWlS9F"
+    },
+    {
+      "id": "D150478",
+      "rooms": [
+        "A203",
+        "A201"
+      ],
+      "axis": "y",
+      "at": 6388,
+      "from": 6457,
+      "to": 7321,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "1hOSvn6df7F8_7GcBWlSDm"
+    },
+    {
+      "id": "D150378",
+      "rooms": [
+        "B203",
+        "B201"
+      ],
+      "axis": "y",
+      "at": 11812,
+      "from": 1483,
+      "to": 2347,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "1hOSvn6df7F8_7GcBWlSFK"
+    },
+    {
+      "id": "D159734",
+      "rooms": [
+        "B202",
+        "B201"
+      ],
+      "axis": "y",
+      "at": 6388,
+      "from": 1418,
+      "to": 2282,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "2OBrcmyk58NupXoVOHUuXp"
+    },
+    {
+      "id": "D159834",
+      "rooms": [
+        "A202",
+        "A201"
+      ],
+      "axis": "y",
+      "at": 11812,
+      "from": 6478,
+      "to": 7342,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "2OBrcmyk58NupXoVOHUvVV"
+    },
+    {
+      "id": "D160208",
+      "rooms": [
+        "A204",
+        "A201"
+      ],
+      "axis": "x",
+      "at": 6356,
+      "from": 9191,
+      "to": 10055,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "2OBrcmyk58NupXoVOHUvPL"
+    },
+    {
+      "id": "D160065",
+      "rooms": [
+        "B204",
+        "B201"
+      ],
+      "axis": "x",
+      "at": 2444,
+      "from": 8130,
+      "to": 8994,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "2OBrcmyk58NupXoVOHUvR4"
+    },
+    {
+      "id": "D203720",
+      "rooms": [
+        "B204",
+        "B205"
+      ],
+      "axis": "y",
+      "at": 7983,
+      "from": 2526,
+      "to": 3288,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "1aj$VJZFn2TxepZUBcKp$i"
+    },
+    {
+      "id": "D204034",
+      "rooms": [
+        "A204",
+        "A205"
+      ],
+      "axis": "y",
+      "at": 10217,
+      "from": 5531,
+      "to": 6293,
+      "bottom": 3100,
+      "top": 5132,
+      "guid": "1aj$VJZFn2TxepZUBcKpac"
+    }
+  ],
+  "virtual": [
+    [
+      "A101",
+      "A102"
+    ],
+    [
+      "A102",
+      "A103"
+    ],
+    [
+      "A101",
+      "A103"
+    ],
+    [
+      "A101",
+      "A105"
+    ],
+    [
+      "A105",
+      "A201"
+    ],
+    [
+      "B101",
+      "B102"
+    ],
+    [
+      "B102",
+      "B103"
+    ],
+    [
+      "B101",
+      "B103"
+    ],
+    [
+      "B101",
+      "B105"
+    ],
+    [
+      "B105",
+      "B201"
+    ]
+  ],
+  "source": "b347a2c8aa8fff6db896a4417a9c50c22ac0ccd7c5cfc22b99b8d29336c606ed"
+}

@@ -1,0 +1,13 @@
+[package]
+name="strata-l0"
+version="0.1.0"
+edition="2021"
+[lib]
+name="strata_kernel"
+crate-type=["rlib","cdylib"]
+[dependencies]
+serde_json="1"
+[profile.release]
+lto=true
+opt-level=3
+

@@ -1,0 +1,112 @@
+{
+  "schema": "building/1",
+  "outside": 4.0,
+  "u": {
+    "outside": 0.42,
+    "inside": 1.1,
+    "slab": 0.78,
+    "virtual": 3.5,
+    "door": 1.85
+  },
+  "vertices": {
+    "a0": [0, 0],
+    "a1": [14000, 0],
+    "a2": [14000, 10000],
+    "a3": [0, 10000],
+    "a4": [14000, 4000],
+    "a5": [20000, 4000],
+    "a6": [20000, 10000],
+    "h0": [4000, 3000],
+    "h1": [9000, 3000],
+    "h2": [9000, 7000],
+    "h3": [4000, 7000],
+    "d_ext_a": [1500, 0],
+    "d_ext_b": [2700, 0],
+    "d_wing_a": [14000, 6000],
+    "d_wing_b": [14000, 7100],
+    "u0": [1000, 1000],
+    "u1": [12000, 2000],
+    "u2": [11000, 9000],
+    "u3": [2000, 8500],
+    "u4": [18000, 4500],
+    "u5": [17500, 9000],
+    "d_l2_a": [11500, 5500],
+    "d_l2_b": [11357, 6500],
+    "p0": [2000, 2000],
+    "p1": [10500, 2500],
+    "p2": [10000, 8000],
+    "p3": [2500, 7500]
+  },
+  "storeys": [
+    {
+      "id": "L1",
+      "z_mm": 0,
+      "height_mm": 3600,
+      "slope": [0, 0],
+      "rooms": [
+        {
+          "id": "L1_CourtyardLobby",
+          "loop": ["a0", "a1", "a2", "a3"],
+          "holes": [
+            { "kind": "courtyard", "loop": ["h0", "h1", "h2", "h3"] }
+          ],
+          "temp": 21.0,
+          "egress_sources": [[13000, 9000], [1000, 9000]],
+          "exits": [[2100, 0]]
+        },
+        {
+          "id": "L1_EastWing",
+          "loop": ["a4", "a5", "a6", "a2"],
+          "temp": null,
+          "watts": 450.0,
+          "egress_sources": [[19000, 9000]],
+          "exits": [[14000, 6550]]
+        }
+      ],
+      "doors": [
+        { "id": "D_MAIN", "a": "d_ext_a", "b": "d_ext_b", "height": 2400, "rooms": ["L1_CourtyardLobby", "OUT"] },
+        { "id": "D_WING", "a": "d_wing_a", "b": "d_wing_b", "height": 2200, "rooms": ["L1_CourtyardLobby", "L1_EastWing"] }
+      ]
+    },
+    {
+      "id": "L2",
+      "z_mm": 3600,
+      "height_mm": 3200,
+      "slope": [0, 0],
+      "rooms": [
+        {
+          "id": "L2_StudioWest",
+          "loop": ["u0", "u1", "u2", "u3"],
+          "temp": null,
+          "watts": 600.0
+        },
+        {
+          "id": "L2_StudioEast",
+          "loop": ["u1", "u4", "u5", "u2"],
+          "temp": 20.0
+        }
+      ],
+      "virtual": [["L2_StudioWest", "L2_StudioEast"]],
+      "doors": []
+    },
+    {
+      "id": "L3",
+      "z_mm": 6800,
+      "height_mm": 3000,
+      "slope": [45, -20],
+      "rooms": [
+        {
+          "id": "L3_Penthouse",
+          "loop": ["p0", "p1", "p2", "p3"],
+          "temp": null,
+          "watts": 300.0
+        }
+      ],
+      "doors": []
+    }
+  ],
+  "stairs": [
+    { "rooms": ["L1_CourtyardLobby", "L2_StudioWest"] },
+    { "rooms": ["L2_StudioWest", "L3_Penthouse"] }
+  ]
+}

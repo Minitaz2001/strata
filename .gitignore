@@ -1,0 +1,8 @@
+/target/
+*.tmp
+*.log
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+scratch/
