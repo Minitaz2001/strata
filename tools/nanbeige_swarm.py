@@ -74,7 +74,7 @@ def get_vram_mib() -> int | None:
         return None
 
 
-def start_server(port: int, ctx_total: int, log_path: Path):
+def start_server(port: int, slots: int, ctx_total: int, log_path: Path):
     if not BIN_SERVER.is_file():
         raise FileNotFoundError(f"Missing llama-server: {BIN_SERVER}")
     if not TARGET_GGUF.is_file() or not DRAFT_GGUF.is_file():
@@ -91,7 +91,7 @@ def start_server(port: int, ctx_total: int, log_path: Path):
         "-kvu",
         "-ctk", "q8_0",
         "-ctv", "q8_0",
-        "-np", "4",
+        "-np", str(slots),
         "-c", str(ctx_total),
         "-b", "2048",
         "-ub", "1024",
@@ -280,7 +280,13 @@ class StigmergicBlackboard:
         )
 
 
-def solve_task(task: dict, port: int, max_waves: int, think_budget: int, max_tokens: int, seed_base: int) -> dict:
+def _temp_ladder(n: int, lo: float, hi: float) -> list[float]:
+    if n <= 1:
+        return [lo]
+    return [round(lo + (hi - lo) * i / (n - 1), 2) for i in range(n)]
+
+
+def solve_task(task: dict, port: int, slots: int, max_waves: int, think_budget: int, max_tokens: int, seed_base: int) -> dict:
     tid = task["id"]
     base_spec = task["spec"]
     board = StigmergicBlackboard()
@@ -290,23 +296,24 @@ def solve_task(task: dict, port: int, max_waves: int, think_budget: int, max_tok
     for wave in range(max_waves):
         auto_forget = (wave > 0 and board.plateau_waves >= 1)
         if wave == 0:
-            prompts = [base_spec] * 4
-            temps = [0.0, 0.45, 0.75, 1.0]
+            prompts = [base_spec] * slots
+            temps = _temp_ladder(slots, 0.0, 1.0)
         elif auto_forget:
             hint = board.clean_room_hint()
-            prompts = [base_spec + hint] * 4
-            temps = [0.2, 0.5, 0.8, 1.0]
+            prompts = [base_spec + hint] * slots
+            temps = _temp_ladder(slots, 0.2, 1.0)
         else:
             hint = board.clean_room_hint()
-            prompts = [base_spec + hint, base_spec + hint, base_spec + hint, board.optimizer_prompt(base_spec)]
-            temps = [0.3, 0.65, 0.95, 0.0]
+            n_exp = max(1, slots - 1)
+            prompts = [base_spec + hint] * n_exp + [board.optimizer_prompt(base_spec)]
+            temps = _temp_ladder(n_exp, 0.3, 0.95) + [0.0]
 
         t0 = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=slots) as ex:
             outs = list(
                 ex.map(
                     lambda i: chat_call(port, prompts[i], temps[i], seed_base + wave * 100 + i, think_budget, max_tokens),
-                    range(4),
+                    range(slots),
                 )
             )
         wall = round(time.perf_counter() - t0, 2)
@@ -372,14 +379,15 @@ def solve_task(task: dict, port: int, max_waves: int, think_budget: int, max_tok
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Nanbeige4.3-3B B=4 DFlash 2 Stigmergic Blackboard Swarm")
+    ap = argparse.ArgumentParser(description="Nanbeige4.3-3B B=5 DFlash 2 Stigmergic Blackboard Swarm")
     ap.add_argument("--tasks", required=True, help="Path to JSON array of task specs")
     ap.add_argument("--out", required=True, help="Output JSON results path")
+    ap.add_argument("--slots", type=int, default=5, help="Parallel server slots -np (default 5; fits 12 GB RTX 4080 at ~8.2 GiB)")
     ap.add_argument("--max-waves", type=int, default=3)
     ap.add_argument("--think-budget", type=int, default=2200)
     ap.add_argument("--max-tokens", type=int, default=5400)
     ap.add_argument("--port", type=int, default=8098)
-    ap.add_argument("--ctx-total", type=int, default=28672, help="Total KV context across 4 slots (default 28672 = 7168/slot)")
+    ap.add_argument("--ctx-total", type=int, default=32768, help="Total KV context across slots (default 32768 = ~6.5k/slot at B=5)")
     ap.add_argument("--seed", type=int, default=61000)
     args = ap.parse_args()
 
@@ -388,13 +396,13 @@ def main() -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = out_path.with_suffix(".server.log")
 
-    proc, fh = start_server(args.port, args.ctx_total, log_path)
-    results = {"tasks": [], "peak_vram_mib": None, "post_vram_mib": None}
+    proc, fh = start_server(args.port, args.slots, args.ctx_total, log_path)
+    results = {"tasks": [], "slots": args.slots, "peak_vram_mib": None, "post_vram_mib": None}
     peak = get_vram_mib() or 0
     try:
         for i, task in enumerate(tasks):
             results["tasks"].append(
-                solve_task(task, args.port, args.max_waves, args.think_budget, args.max_tokens, args.seed + i * 1000)
+                solve_task(task, args.port, args.slots, args.max_waves, args.think_budget, args.max_tokens, args.seed + i * 1000)
             )
             v = get_vram_mib()
             if v and v > peak:
