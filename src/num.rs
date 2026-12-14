@@ -36,6 +36,34 @@ pub fn proper_cross128(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
     c1 * c2 < 0 && c3 * c4 < 0
 }
 
+/// Exact floor(sqrt(n)) for n >= 0.
+pub fn isqrt128(n: i128) -> i128 {
+    assert!(n >= 0, "isqrt128 of negative");
+    if n < 2 {
+        return n;
+    }
+    let mut x = (n as f64).sqrt() as i128;
+    while x * x > n {
+        x -= 1;
+    }
+    while (x + 1) * (x + 1) <= n {
+        x += 1;
+    }
+    x
+}
+
+/// Exact floor(a / b) for b != 0.
+pub fn floor_div128(a: i128, b: i128) -> i128 {
+    let q = a / b;
+    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+/// Correctly-rounded f64 sqrt of an exact integer squared length (exact while sq < 2^53).
+#[inline]
+pub fn len_from_sq(sq: i128) -> f64 {
+    (sq as f64).sqrt()
+}
+
 pub fn gcd128(mut a: i128, mut b: i128) -> i128 {
     a = a.abs();
     b = b.abs();
@@ -210,6 +238,36 @@ impl BigInt {
         if carry != 0 {
             a.push(carry);
         }
+    }
+
+    fn shl_mag(a: &[u32], bits: usize) -> Vec<u32> {
+        if a.is_empty() {
+            return Vec::new();
+        }
+        let (limbs, sh) = (bits / 32, bits % 32);
+        let mut out = vec![0u32; limbs];
+        let mut carry = 0u32;
+        for &x in a {
+            if sh == 0 {
+                out.push(x);
+            } else {
+                out.push((x << sh) | carry);
+                carry = x >> (32 - sh);
+            }
+        }
+        if carry != 0 {
+            out.push(carry);
+        }
+        out
+    }
+
+    /// Exact `2^bits * self` (sign preserved).
+    pub fn shl(&self, bits: usize) -> Self {
+        Self { neg: self.neg, limbs: Self::shl_mag(&self.limbs, bits) }
+    }
+
+    pub fn bit_len(&self) -> usize {
+        Self::bit_len_mag(&self.limbs)
     }
 
     fn set_bit_mag(a: &mut Vec<u32>, bit: usize) {
@@ -431,8 +489,38 @@ impl BigRat {
         Self { num: self.num.abs(), den: self.den.clone() }
     }
 
+    /// Nearest-ish f64. L0.4 fix: the L0.3 `num.to_f64() / den.to_f64()` returned NaN (inf/inf)
+    /// once both reduced parts exceeded ~2^1024, which happens for 2LSB sums over many
+    /// rational clip vertices. We now take a 64+-bit integer quotient and rescale by 2^-k.
     pub fn to_f64(&self) -> f64 {
-        self.num.to_f64() / self.den.to_f64()
+        if self.num.is_zero() {
+            return 0.0;
+        }
+        let bn = BigInt::bit_len_mag(&self.num.limbs) as i64;
+        let bd = BigInt::bit_len_mag(&self.den.limbs) as i64;
+        if bn <= 1000 && bd <= 1000 {
+            return self.num.to_f64() / self.den.to_f64();
+        }
+        // q = floor(|num| * 2^k / den) has ~64..66 significant bits; value = q * 2^-k
+        let k = 64 + bd - bn;
+        let (n_sh, d_sh) = if k >= 0 {
+            (BigInt::shl_mag(&self.num.limbs, k as usize), self.den.limbs.clone())
+        } else {
+            (self.num.limbs.clone(), BigInt::shl_mag(&self.den.limbs, (-k) as usize))
+        };
+        let (q, _) = BigInt::div_rem_mag(&n_sh, &d_sh);
+        let mut v = BigInt { neg: false, limbs: q }.to_f64();
+        let mut e = -k;
+        while e > 1000 {
+            v *= 2f64.powi(1000);
+            e -= 1000;
+        }
+        while e < -1000 {
+            v *= 2f64.powi(-1000);
+            e += 1000;
+        }
+        v *= 2f64.powi(e as i32);
+        if self.num.is_neg() { -v } else { v }
     }
 
     pub fn as_dec_pair(&self) -> [String; 2] {

@@ -1,0 +1,47 @@
+{
+  "schema": "building/1",
+  "outside": 2.0,
+  "u": { "outside": 0.35, "inside": 1.2, "slab": 0.8, "virtual": 3.0, "door": 1.8 },
+  "vertices": {
+    "g0": [0, 0], "g1": [6000, 0], "g2": [12000, 0], "g3": [12000, 10000], "g4": [6000, 10000], "g5": [0, 10000],
+    "w0": [6000, 3000], "w1": [4000, 3000], "w2": [4000, 7000], "w3": [6000, 7000], "e1": [8000, 3000], "e2": [8000, 7000],
+    "dx0": [1000, 0], "dx1": [2200, 0],
+    "dab0": [6000, 4000], "dab1": [6000, 5000],
+    "dwe0": [6000, 1000], "dwe1": [6000, 2000],
+    "dwe2": [6000, 8000], "dwe3": [6000, 9100]
+  },
+  "storeys": [
+    {
+      "id": "L1", "z_mm": 0, "height_mm": 3000,
+      "rooms": [
+        { "id": "L1_West", "loop": ["g0", "g1", "g4", "g5"], "temp": 20.0 },
+        { "id": "L1_East", "loop": ["g1", "g2", "g3", "g4"], "temp": null, "watts": 300.0, "egress_sources": [[11500, 9500], [9000, 5000]] }
+      ],
+      "doors": [
+        { "id": "D_EXIT", "a": "dx0", "b": "dx1", "height": 2400, "rooms": ["L1_West", "OUT"] },
+        { "id": "D_AB", "a": "dab0", "b": "dab1", "height": 2100, "rooms": ["L1_West", "L1_East"] }
+      ]
+    },
+    {
+      "id": "L2", "z_mm": 3000, "height_mm": 3000,
+      "rooms": [
+        { "id": "L2_RingWest", "loop": ["g0", "g1", "w0", "w1", "w2", "w3", "g4", "g5"], "temp": null },
+        { "id": "L2_RingEast", "loop": ["g1", "g2", "g3", "g4", "w3", "e2", "e1", "w0"], "temp": null, "egress_sources": [[11500, 500]] }
+      ],
+      "doors": [
+        { "id": "D_RING_S", "a": "dwe0", "b": "dwe1", "height": 2100, "rooms": ["L2_RingWest", "L2_RingEast"] },
+        { "id": "D_RING_N", "a": "dwe2", "b": "dwe3", "height": 2100, "rooms": ["L2_RingWest", "L2_RingEast"] }
+      ]
+    },
+    {
+      "id": "L3", "z_mm": 6000, "height_mm": 3000, "slope": [0, 30],
+      "rooms": [
+        { "id": "L3_Roof", "loop": ["g0", "g2", "g3", "g5"], "temp": 18.0, "egress_sources": [[11000, 9000], [500, 500]] }
+      ]
+    }
+  ],
+  "stairs": [
+    { "id": "S_12", "rooms": ["L1_West", "L2_RingWest"], "entries": [[2000, 8000], [2000, 8000]], "nosing_length_m": 6.1 },
+    { "id": "S_23", "rooms": ["L2_RingEast", "L3_Roof"], "entries": [[10000, 8000], [10000, 8000]] }
+  ]
+}

@@ -56,6 +56,7 @@ struct Port {
     top: i64,
     covered: i128,
 }
+pub mod arrangement;
 pub mod building;
 pub mod egress;
 pub mod homology;

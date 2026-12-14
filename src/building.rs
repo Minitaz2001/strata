@@ -10,10 +10,11 @@
 //! - Unified steady-state thermal network across walls, doors, virtual links, roofs, ground, and 2LSB slabs
 //! - Hardened regularized visibility-graph physical egress distances (honest f64 sum-of-roots + eps_bound)
 
-use crate::egress::{segment_visible, shortest_egress};
-use crate::homology::{homology_json, verify_complex, Column};
-use crate::num::{cross128, on_seg128, proper_cross128, Pt};
-use crate::slab::{compute_2lsb, signed_area2, validate_room_region, RoomRegion};
+use crate::arrangement::{point_in_ring_rat, LevelOverlay};
+use crate::egress::{building_egress, segment_visible, shortest_egress, EgressRoomInput, PortalInput, StairInput};
+use crate::homology::{graph_homology, homology_json, verify_complex, Column};
+use crate::num::{cross128, gcd128, on_seg128, proper_cross128, BigRat, Pt};
+use crate::slab::{compute_2lsb, pairwise_overlaps, signed_area2, validate_room_region, RoomRegion, Slab2LsbResult};
 use crate::thermal::solve_network;
 use serde_json::{json, Value as V};
 use std::collections::{BTreeMap as Map, BTreeSet as Set, VecDeque};
@@ -258,6 +259,23 @@ struct StoreyCompiled {
     wall_links: Vec<(String, String, f64, f64, bool)>, // (a, b, opaque_m2, door_m2, is_virtual)
     circ_edges: Vec<(String, String)>,
     egress_json: Vec<V>,
+    // L0.4: plan complex retained for global inter-storey gluing and building egress
+    cell_polys: Vec<(usize, Vec<Pt>)>,
+    edges_2d: Vec<(Pt, Pt)>,
+    verts_2d: Vec<Pt>,
+    room_area2: Vec<i128>,
+    portals: Vec<(String, Pt, Pt, usize, usize, bool)>, // (id, a, b, local room, local room or 0=OUT, virtual)
+    egress_sources: Vec<Option<Vec<Pt>>>,
+}
+
+/// Lattice point of segment p-q nearest its midpoint (exactly ON the segment). L0.4 fix: L0.3 used
+/// `(p + q) / 2` in integer division, which leaves the segment for odd diagonal doors (and truncates
+/// toward zero for negative coordinates), so the exit anchor could sit off the wall.
+pub fn lattice_mid(p: Pt, q: Pt) -> Pt {
+    let (dx, dy) = ((q[0] - p[0]) as i128, (q[1] - p[1]) as i128);
+    let g = gcd128(dx, dy).max(1);
+    let k = g / 2;
+    [p[0] + (dx / g * k) as i64, p[1] + (dy / g * k) as i64]
 }
 
 fn compile_storey(
@@ -298,6 +316,7 @@ fn compile_storey(
     let mut room_hole_rings: Vec<Vec<Vec<Pt>>> = Vec::new();
     let mut room_hole_kinds: Vec<Vec<String>> = Vec::new();
     let mut room_areas = Vec::new();
+    let mut room_area2: Vec<i128> = Vec::new();
     let mut room_vols = Vec::new();
 
     for r in rooms_arr {
@@ -396,7 +415,13 @@ fn compile_storey(
         room_hole_rings.push(holes_ccw);
         room_hole_kinds.push(hkinds);
         room_areas.push(a2 as f64 / 2e6);
+        room_area2.push(a2);
         room_vols.push(v6 as f64 / 6e12);
+    }
+
+    // L0.4 fix: exact pairwise room-overlap gate (nested rooms / rooms crossing courtyard edges)
+    if let Some((i, j, a)) = pairwise_overlaps(&regions)?.into_iter().next() {
+        return Err(format!("ROOM_OVERLAP {} {} area_mm2={}", room_ids[i], room_ids[j], a.to_f64()));
     }
 
     let n_rooms = room_ids.len();
@@ -406,9 +431,8 @@ fn compile_storey(
     // Refine outer edges by all incident vertices (T-junction noding), check same-side double use
     let mut uses: Map<(Pt, Pt), [usize; 2]> = Map::new();
     let mut refined_outers = Vec::with_capacity(n_rooms);
-    for i in 0..n_rooms {
+    let refine = |ring: &[Pt]| -> Vec<Pt> {
         let mut r = Vec::new();
-        let ring = &room_outer_rings[i];
         for k in 0..ring.len() {
             let p = ring[k];
             let q = ring[(k + 1) % ring.len()];
@@ -423,6 +447,10 @@ fn compile_storey(
             cuts.pop();
             r.extend(cuts);
         }
+        r
+    };
+    for i in 0..n_rooms {
+        let r = refine(&room_outer_rings[i]);
         if r.iter().collect::<Set<_>>().len() != r.len() {
             return Err(format!("SELF_CONTACT {}", room_ids[i]));
         }
@@ -436,6 +464,28 @@ fn compile_storey(
             *slot = i + 1;
         }
         refined_outers.push(r);
+    }
+    // L0.4 fix: hole rings are T-junction noded too, and every hole edge claims its side strictly
+    // (L0.3 kept holes unrefined and silently skipped an already-claimed side).
+    let mut refined_holes: Vec<Vec<Vec<Pt>>> = Vec::with_capacity(n_rooms);
+    for i in 0..n_rooms {
+        let mut rh = Vec::new();
+        for h in &room_hole_rings[i] {
+            let r = refine(h);
+            let hn = r.len();
+            for k in 0..hn {
+                // CW traversal of the CCW hole keeps the room on the left
+                let p = r[(hn - k) % hn];
+                let q = r[(hn - k - 1) % hn];
+                let slot = &mut uses.entry((p.min(q), p.max(q))).or_default()[(p > q) as usize];
+                if *slot != 0 {
+                    return Err(format!("DOUBLE_USE {} {}", room_ids[i], ids_with_out[*slot]));
+                }
+                *slot = i + 1;
+            }
+            rh.push(r);
+        }
+        refined_holes.push(rh);
     }
 
     // Build CW-valid 3D cell complex (B1, B2, B3) with strictly unit +-1 coefficients!
@@ -451,7 +501,7 @@ fn compile_storey(
         if room_hole_rings[i].is_empty() {
             cell_polys.push((i + 1, refined_outers[i].clone()));
         } else {
-            let tris = triangulate_polygon_with_holes(&refined_outers[i], &room_hole_rings[i])?;
+            let tris = triangulate_polygon_with_holes(&refined_outers[i], &refined_holes[i])?;
             for tri in tris {
                 for k in 0..3 {
                     let p = tri[k];
@@ -459,23 +509,6 @@ fn compile_storey(
                     all_2d_edges.insert((p.min(q), p.max(q)));
                 }
                 cell_polys.push((i + 1, tri.to_vec()));
-            }
-        }
-    }
-    // Also add hole boundary edges to `uses` so hole walls appear as interfaces to OUT
-    for i in 0..n_rooms {
-        for h in &room_hole_rings[i] {
-            // Hole is CCW; room interior lies to the RIGHT of CCW hole edges (so CW traversal keeps room left)
-            let hn = h.len();
-            for k in 0..hn {
-                let p = h[(hn - k) % hn];
-                let q = h[(hn - k - 1) % hn];
-                let key = (p.min(q), p.max(q));
-                all_2d_edges.insert(key);
-                let slot = &mut uses.entry(key).or_default()[(p > q) as usize];
-                if *slot == 0 {
-                    *slot = i + 1;
-                }
             }
         }
     }
@@ -602,6 +635,7 @@ fn compile_storey(
     let mut pair_door_area: Map<(usize, usize), f64> = Map::new();
     let mut room_door_anchors: Map<usize, Vec<Pt>> = Map::new();
     let mut room_exit_anchors: Map<usize, Vec<Pt>> = Map::new();
+    let mut portals: Vec<(String, Pt, Pt, usize, usize, bool)> = Vec::new();
 
     if let Some(darr) = s["doors"].as_array() {
         for door in darr {
@@ -654,7 +688,8 @@ fn compile_storey(
             *pair_door_area.entry(mp).or_insert(0.0) += d_area;
             circ_idx_edges.push(mp);
             circ_edges.push((ids_with_out[mp.0].clone(), ids_with_out[mp.1].clone()));
-            let mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+            let mid = lattice_mid(p, q);
+            portals.push((did.clone(), p, q, mp.0, mp.1, false));
             if mp.0 == 0 {
                 room_exit_anchors.entry(mp.1).or_default().push(mid);
             } else {
@@ -674,6 +709,26 @@ fn compile_storey(
     for &vp in &virtual_pairs {
         circ_idx_edges.push(vp);
         circ_edges.push((ids_with_out[vp.0].clone(), ids_with_out[vp.1].clone()));
+        // Open-plan boundary: one portal per maximal collinear run of shared wall pieces
+        let mut pieces: Vec<(Pt, Pt)> = uses
+            .iter()
+            .filter(|(_, &[a, b])| (a.min(b), a.max(b)) == vp)
+            .map(|(&e, _)| e)
+            .collect();
+        pieces.sort();
+        let mut runs: Vec<(Pt, Pt)> = Vec::new();
+        for (p, q) in pieces {
+            if let Some(last) = runs.last_mut() {
+                if last.1 == p && cross128(last.0, last.1, q) == 0 {
+                    last.1 = q;
+                    continue;
+                }
+            }
+            runs.push((p, q));
+        }
+        for (k, (p, q)) in runs.into_iter().enumerate() {
+            portals.push((format!("V:{}|{}#{k}", ids_with_out[vp.0], ids_with_out[vp.1]), p, q, vp.0, vp.1, true));
+        }
     }
 
     // BFS hops on this storey
@@ -759,6 +814,13 @@ fn compile_storey(
         .collect();
 
     let hom_v = homology_json(&hom, n_rooms, &circ_idx_edges, interior_comps);
+    let mut egress_sources = Vec::with_capacity(n_rooms);
+    for r in rooms_arr {
+        egress_sources.push(match r["egress_sources"].as_array() {
+            Some(arr) => Some(arr.iter().map(|p| Ok([bounded(&p[0])?, bounded(&p[1])?])).collect::<Res<Vec<_>>>()?),
+            None => None,
+        });
+    }
 
     Ok(StoreyCompiled {
         id: sid,
@@ -775,7 +837,276 @@ fn compile_storey(
         wall_links,
         circ_edges,
         egress_json,
+        cell_polys,
+        edges_2d,
+        verts_2d,
+        room_area2,
+        portals,
+        egress_sources,
     })
+}
+
+fn f64_bbox(poly: &[Pt]) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for p in poly {
+        b[0] = b[0].min(p[0] as f64);
+        b[1] = b[1].min(p[1] as f64);
+        b[2] = b[2].max(p[0] as f64);
+        b[3] = b[3].max(p[1] as f64);
+    }
+    b
+}
+
+/// L0.4 global multi-storey cellular complex: storeys k and k+1 are glued across their shared slab
+/// plane by an exact trapezoidal overlay of both plans (rational vertices), so every lower ceiling and
+/// upper floor is subdivided along the exact 2LSB overlay and shared slab pieces become single 2-cells
+/// with one 3-cell on each side. Verified over Z (d^2 = 0), unit +-1 coefficients, F_2 == F_p.
+fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circulation: V) -> Res<V> {
+    let ns = compiled.len();
+    // ---- level overlays (level k = bottom plane of storey k; level ns = top roof plane)
+    let mut overlays: Vec<LevelOverlay> = Vec::with_capacity(ns + 1);
+    for lvl in 0..=ns {
+        let below = if lvl > 0 { Some(&compiled[lvl - 1]) } else { None };
+        let above = if lvl < ns { Some(&compiled[lvl]) } else { None };
+        let mut segs: Vec<(Pt, Pt)> = Vec::new();
+        for sc in below.iter().chain(above.iter()) {
+            segs.extend(sc.edges_2d.iter().copied());
+        }
+        let boxes = |sc: &StoreyCompiled| -> Vec<[f64; 4]> { sc.cell_polys.iter().map(|(_, p)| f64_bbox(p)).collect() };
+        let bb_below = below.map(boxes).unwrap_or_default();
+        let bb_above = above.map(boxes).unwrap_or_default();
+        let find = |sc: &StoreyCompiled, bbs: &[[f64; 4]], x: &BigRat, y: &BigRat| -> Res<Option<usize>> {
+            let (xf, yf) = (x.to_f64(), y.to_f64());
+            let mut hit = None;
+            for (ci, (_, poly)) in sc.cell_polys.iter().enumerate() {
+                let b = bbs[ci];
+                if xf < b[0] - 1.0 || xf > b[2] + 1.0 || yf < b[1] - 1.0 || yf > b[3] + 1.0 {
+                    continue;
+                }
+                match point_in_ring_rat(x, y, poly) {
+                    None => return Err("OVERLAY_SAMPLE_ON_CELL_BOUNDARY".into()),
+                    Some(true) => {
+                        if hit.is_some() {
+                            return Err("OVERLAPPING_PLAN_CELLS".into());
+                        }
+                        hit = Some(ci);
+                    }
+                    Some(false) => {}
+                }
+            }
+            Ok(hit)
+        };
+        let ov = LevelOverlay::build(&segs, |x, y| {
+            let lo = match below {
+                Some(sc) => find(sc, &bb_below, x, y)?,
+                None => None,
+            };
+            let up = match above {
+                Some(sc) => find(sc, &bb_above, x, y)?,
+                None => None,
+            };
+            Ok((lo, up))
+        })?;
+        overlays.push(ov);
+    }
+
+    // ---- exact area cross-checks: per-room tiling at every level + pairwise 2LSB at slab levels
+    let two = BigRat::from_i128(2);
+    for lvl in 0..=ns {
+        let mut per_room: Map<(usize, usize), BigRat> = Map::new(); // (storey, room 1-based) -> area2
+        let mut pair: Map<(String, String), BigRat> = Map::new();
+        for f in &overlays[lvl].faces {
+            let lo = f.lower.map(|ci| (lvl - 1, compiled[lvl - 1].cell_polys[ci].0));
+            let up = f.upper.map(|ci| (lvl, compiled[lvl].cell_polys[ci].0));
+            for key in lo.iter().chain(up.iter()) {
+                let e = per_room.entry(*key).or_insert_with(BigRat::zero);
+                *e = &*e + &f.area2;
+            }
+            let name = |k: Option<(usize, usize)>| -> String {
+                k.map(|(s, r)| compiled[s].room_ids[r - 1].clone()).unwrap_or_else(|| "OUT".into())
+            };
+            let e = pair.entry((name(lo), name(up))).or_insert_with(BigRat::zero);
+            *e = &*e + &f.area2;
+        }
+        for k in [lvl.wrapping_sub(1), lvl] {
+            if k >= ns {
+                continue;
+            }
+            for (ri, &a2) in compiled[k].room_area2.iter().enumerate() {
+                let got = per_room.get(&(k, ri + 1)).cloned().unwrap_or_else(BigRat::zero);
+                if got != BigRat::from_i128(a2) {
+                    return Err(format!("OVERLAY_ROOM_AREA_MISMATCH level={lvl} room={}", compiled[k].room_ids[ri]));
+                }
+            }
+        }
+        if lvl > 0 && lvl < ns {
+            let want: Map<(String, String), BigRat> = slabs[lvl - 1]
+                .interfaces
+                .iter()
+                .map(|it| ((it.lower.clone(), it.upper.clone()), &it.area_mm2 * &two))
+                .collect();
+            if want != pair {
+                return Err(format!("OVERLAY_2LSB_MISMATCH level={lvl}"));
+            }
+        }
+    }
+
+    // ---- global numbering
+    let mut v_off = vec![0usize; ns + 2];
+    for lvl in 0..=ns {
+        v_off[lvl + 1] = v_off[lvl] + overlays[lvl].verts.len();
+    }
+    let nv = v_off[ns + 1];
+    let mut b1: Vec<Column> = Vec::new();
+    let mut level_edge: Vec<Map<(usize, usize), usize>> = Vec::with_capacity(ns + 1);
+    for lvl in 0..=ns {
+        let mut m = Map::new();
+        for &(u, v) in overlays[lvl].edges.keys() {
+            m.insert((u, v), b1.len());
+            b1.push(vec![(v_off[lvl] + u, -1), (v_off[lvl] + v, 1)]);
+        }
+        level_edge.push(m);
+    }
+    let mut vert_edge: Vec<Map<Pt, usize>> = Vec::with_capacity(ns);
+    for k in 0..ns {
+        let mut m = Map::new();
+        for &p in &compiled[k].verts_2d {
+            let lo = v_off[k] + overlays[k].vid_int(p)?;
+            let hi = v_off[k + 1] + overlays[k + 1].vid_int(p)?;
+            m.insert(p, b1.len());
+            b1.push(vec![(lo, -1), (hi, 1)]);
+        }
+        vert_edge.push(m);
+    }
+    let edge_signed = |lvl: usize, a: usize, b: usize| -> Res<(usize, i32)> {
+        let key = (a.min(b), a.max(b));
+        let j = *level_edge[lvl].get(&key).ok_or("GLOBAL_CHAIN_EDGE_MISSING")?;
+        Ok((j, if a < b { 1 } else { -1 }))
+    };
+
+    let mut b2: Vec<Column> = Vec::new();
+    // level faces (CCW = +z normal)
+    let mut face_floor_of: Vec<Vec<Vec<usize>>> = Vec::with_capacity(ns); // [storey][cell] -> faces at its floor
+    let mut face_ceil_of: Vec<Vec<Vec<usize>>> = Vec::with_capacity(ns);
+    for k in 0..ns {
+        face_floor_of.push(vec![Vec::new(); compiled[k].cell_polys.len()]);
+        face_ceil_of.push(vec![Vec::new(); compiled[k].cell_polys.len()]);
+    }
+    let mut n_shared_slab_faces = 0usize;
+    for lvl in 0..=ns {
+        for f in &overlays[lvl].faces {
+            let mut col = Vec::with_capacity(f.verts.len());
+            for m in 0..f.verts.len() {
+                col.push(edge_signed(lvl, f.verts[m], f.verts[(m + 1) % f.verts.len()])?);
+            }
+            let fi = b2.len();
+            b2.push(col);
+            if let Some(ci) = f.lower {
+                face_ceil_of[lvl - 1][ci].push(fi);
+            }
+            if let Some(ci) = f.upper {
+                face_floor_of[lvl][ci].push(fi);
+            }
+            if f.lower.is_some() && f.upper.is_some() {
+                n_shared_slab_faces += 1;
+            }
+        }
+    }
+    // vertical wall faces, bottom/top chains subdivided by the level overlays
+    let mut wall_of: Vec<Map<(Pt, Pt), usize>> = Vec::with_capacity(ns);
+    for k in 0..ns {
+        let mut m = Map::new();
+        for &(p, q) in &compiled[k].edges_2d {
+            let bot = overlays[k].chain(p, q)?;
+            let top = overlays[k + 1].chain(p, q)?;
+            let mut col: Column = Vec::new();
+            for w in bot.windows(2) {
+                col.push(edge_signed(k, w[0], w[1])?);
+            }
+            col.push((vert_edge[k][&q], 1));
+            for w in top.windows(2) {
+                let (j, sg) = edge_signed(k + 1, w[0], w[1])?;
+                col.push((j, -sg));
+            }
+            col.push((vert_edge[k][&p], -1));
+            m.insert((p, q), b2.len());
+            b2.push(col);
+        }
+        wall_of.push(m);
+    }
+    // 3-cells
+    let mut b3: Vec<Column> = Vec::new();
+    let mut cell_room: Vec<(usize, usize)> = Vec::new();
+    for k in 0..ns {
+        for (ci, (ri, poly)) in compiled[k].cell_polys.iter().enumerate() {
+            let mut col: Column = Vec::new();
+            for m in 0..poly.len() {
+                let (p, q) = (poly[m], poly[(m + 1) % poly.len()]);
+                let w = *wall_of[k].get(&(p.min(q), p.max(q))).ok_or("GLOBAL_WALL_MISSING")?;
+                col.push((w, if p < q { 1 } else { -1 }));
+            }
+            col.extend(face_floor_of[k][ci].iter().map(|&f| (f, -1)));
+            col.extend(face_ceil_of[k][ci].iter().map(|&f| (f, 1)));
+            b3.push(col);
+            cell_room.push((k, *ri));
+        }
+    }
+
+    let hom = verify_complex(nv, &b1, &b2, &b3, true)?;
+
+    // Face-connected solid components over rooms (2-cells with two distinct 3-cell cofaces)
+    let mut cofaces: Map<usize, Vec<usize>> = Map::new();
+    for (c, col) in b3.iter().enumerate() {
+        for &(f, _) in col {
+            cofaces.entry(f).or_default().push(c);
+        }
+    }
+    let rooms: Vec<(usize, usize)> = cell_room.iter().copied().collect::<Set<_>>().into_iter().collect();
+    let ridx = |r: (usize, usize)| rooms.binary_search(&r).unwrap();
+    let mut parent: Vec<usize> = (0..rooms.len()).collect();
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for cs in cofaces.values() {
+        if cs.len() == 2 {
+            let (a, b) = (root(&mut parent, ridx(cell_room[cs[0]])), root(&mut parent, ridx(cell_room[cs[1]])));
+            parent[a] = b;
+        } else if cs.len() > 2 {
+            return Err("NON_MANIFOLD_FACE".into());
+        }
+    }
+    let comps = (0..rooms.len()).filter(|&i| root(&mut parent, i) == i).count();
+
+    Ok(json!({
+        "closed_complex": {
+            "betti": hom.betti,
+            "euler": hom.euler,
+            "torsion_free_f2_eq_fp": hom.torsion_free,
+            "ranks_fp": hom.ranks_fp,
+            "ranks_f2": hom.ranks_f2,
+            "unit_coefficients": true,
+            "d2_zero_exact": true,
+        },
+        "cells": [nv, b1.len(), b2.len(), b3.len()],
+        "levels": ns + 1,
+        "shared_slab_faces": n_shared_slab_faces,
+        "overlay_matches_2lsb_exact": true,
+        "interior_solid_components": comps,
+        "building_circulation_graph": circulation,
+    }))
+}
+
+/// Default stair travel along the nosing line when `nosing_length_m` is omitted: a single straight
+/// flight at the IBC limits (riser <= 178 mm / 7 in, tread >= 279 mm / 11 in), no landings, i.e. a
+/// LOWER bound on real stair travel. Never the 3-D chord between the two entry points.
+fn default_nosing_m(rise_mm: i64) -> f64 {
+    let risers = (rise_mm + 177) / 178;
+    let run = (risers - 1).max(0) * 279;
+    ((run * run + rise_mm * rise_mm) as f64).sqrt() / 1000.0
 }
 
 pub fn compile(doc: &V) -> Res<V> {
@@ -830,6 +1161,7 @@ pub fn compile(doc: &V) -> Res<V> {
 
     // Compute exact BigRat 2LSB inter-storey slabs between every adjacent pair (k, k+1)
     let mut slabs_json = Vec::new();
+    let mut slab_results: Vec<Slab2LsbResult> = Vec::new();
     let mut all_slab_links: Vec<(String, String, f64)> = Vec::new();
     for si in 0..(compiled.len() - 1) {
         let res = compute_2lsb(&compiled[si].regions, &compiled[si + 1].regions)?;
@@ -853,6 +1185,7 @@ pub fn compile(doc: &V) -> Res<V> {
             "sliver_area_m2": res.sliver_area_m2,
             "interfaces": ifaces,
         }));
+        slab_results.push(res);
     }
 
     // Ground slab (storey 0 -> OUT) and top roof (last storey -> OUT with slope factor)
@@ -887,16 +1220,55 @@ pub fn compile(doc: &V) -> Res<V> {
             g_edges.push((ia, ib));
         }
     }
+    // room (global index - 1) -> storey index
+    let room_storey: Vec<usize> = compiled
+        .iter()
+        .enumerate()
+        .flat_map(|(si, sc)| std::iter::repeat(si).take(sc.room_ids.len()))
+        .collect();
+    let mut stair_inputs: Vec<StairInput> = Vec::new();
+    let mut stairs_without_entries: Vec<String> = Vec::new();
     if let Some(stairs) = doc["stairs"].as_array() {
-        for st in stairs {
+        for (k, st) in stairs.iter().enumerate() {
             let a = id_to_idx(name_ok(&st["rooms"][0])?)?;
             let b = id_to_idx(name_ok(&st["rooms"][1])?)?;
             if a == 0 || b == 0 || a == b {
                 return Err("INVALID_STAIR".into());
             }
+            let sid = if st["id"].is_null() { format!("S{k}") } else { name_ok(&st["id"])?.to_string() };
+            let (za, zb) = (compiled[room_storey[a - 1]].z_mm, compiled[room_storey[b - 1]].z_mm);
+            if za == zb {
+                return Err(format!("STAIR_SAME_STOREY {sid}"));
+            }
             g_adj[a].push(b);
             g_adj[b].push(a);
             g_edges.push((a, b));
+            match st["entries"].as_array() {
+                Some(e) if e.len() == 2 => {
+                    let ea = [bounded(&e[0][0])?, bounded(&e[0][1])?];
+                    let eb = [bounded(&e[1][0])?, bounded(&e[1][1])?];
+                    let (length_m, src) = if st["nosing_length_m"].is_null() {
+                        (default_nosing_m((zb - za).abs()), "default_straight_flight_178mm_riser_279mm_tread_no_landings")
+                    } else {
+                        let l = num_f64(&st["nosing_length_m"])?;
+                        if l <= 0.0 {
+                            return Err(format!("BAD_NOSING_LENGTH {sid}"));
+                        }
+                        (l, "explicit")
+                    };
+                    stair_inputs.push(StairInput {
+                        id: sid,
+                        room_a: a - 1,
+                        room_b: b - 1,
+                        entry_a: ea,
+                        entry_b: eb,
+                        length_m,
+                        nosing_source: src.into(),
+                    });
+                }
+                None => stairs_without_entries.push(sid),
+                _ => return Err(format!("STAIR_ENTRIES_ARITY {sid}")),
+            }
         }
     }
     let mut g_hops = vec![None; n_global];
@@ -970,13 +1342,55 @@ pub fn compile(doc: &V) -> Res<V> {
         None
     };
 
-    let (circ_all_b0, circ_all_b1) = crate::homology::graph_homology(n_global, &g_edges);
+    let (circ_all_b0, circ_all_b1) = graph_homology(n_global, &g_edges);
     let inner_g_edges: Vec<(usize, usize)> = g_edges
         .iter()
         .filter(|&&(a, b)| a > 0 && b > 0)
         .map(|&(a, b)| (a - 1, b - 1))
         .collect();
-    let (circ_in_b0, circ_in_b1) = crate::homology::graph_homology(n_global - 1, &inner_g_edges);
+    let (circ_in_b0, circ_in_b1) = graph_homology(n_global - 1, &inner_g_edges);
+    let circulation = json!({
+        "with_out": {"beta0": circ_all_b0, "beta1": circ_all_b1},
+        "rooms_only": {"beta0": circ_in_b0, "beta1": circ_in_b1},
+    });
+    let global_homology = global_complex(&compiled, &slab_results, circulation.clone())?;
+
+    // L0.4 building-wide physical egress (doors + open-plan portals + stairs, optional clearance)
+    let clearance_mm = if doc["egress"]["clearance_mm"].is_null() {
+        0
+    } else {
+        doc["egress"]["clearance_mm"]
+            .as_i64()
+            .filter(|c| (0..=5000).contains(c))
+            .ok_or("BAD_CLEARANCE_MM")?
+    };
+    let mut eg_rooms: Vec<EgressRoomInput> = Vec::new();
+    let mut eg_portals: Vec<PortalInput> = Vec::new();
+    let mut base = 0usize;
+    for sc in &compiled {
+        for (ri, reg) in sc.regions.iter().enumerate() {
+            eg_rooms.push(EgressRoomInput {
+                id: sc.room_ids[ri].clone(),
+                storey: sc.id.clone(),
+                region: reg.clone(),
+                sources: sc.egress_sources[ri].clone(),
+            });
+        }
+        for (id, a, b, ra, rb, virt) in &sc.portals {
+            let (ra, rb) = if *ra == 0 { (*rb, *ra) } else { (*ra, *rb) };
+            eg_portals.push(PortalInput {
+                id: id.clone(),
+                a: *a,
+                b: *b,
+                room_a: base + ra - 1,
+                room_b: if rb == 0 { None } else { Some(base + rb - 1) },
+                virtual_portal: *virt,
+            });
+        }
+        base += sc.room_ids.len();
+    }
+    let mut egress_out = building_egress(&eg_rooms, &eg_portals, &stair_inputs, clearance_mm)?;
+    egress_out["stairs_without_entries"] = json!(stairs_without_entries);
 
     let storeys_out: Vec<V> = compiled
         .iter()
@@ -1005,10 +1419,9 @@ pub fn compile(doc: &V) -> Res<V> {
         "storeys": storeys_out,
         "slabs_2lsb": slabs_json,
         "building_hops": global_rooms_hops,
-        "building_circulation_homology": {
-            "with_out": {"beta0": circ_all_b0, "beta1": circ_all_b1},
-            "rooms_only": {"beta0": circ_in_b0, "beta1": circ_in_b1},
-        },
+        "building_circulation_homology": circulation,
+        "global_homology": global_homology,
+        "building_egress": egress_out,
         "chain": true,
     });
     if let Some(th) = thermal_json {

@@ -348,6 +348,24 @@ struct PreparedRegion {
     exact_area_mm2: BigRat,
 }
 
+/// Statuses (w.r.t. `ring`) of the open sub-pieces of segment `ab` obtained by splitting it at every
+/// vertex of `ring` lying on it. L0.4 fix: L0.3 tested only the midpoint of the whole edge, so a hole
+/// edge could leave the outer ring through two outer vertices (or overlap an outer edge collinearly
+/// past a reflex corner) while its midpoint stayed strictly inside.
+fn sub_piece_statuses(a: Pt, b: Pt, ring: &[Pt]) -> Vec<PtLoc> {
+    let mut cuts: Vec<Pt> = vec![a, b];
+    cuts.extend(ring.iter().copied().filter(|&v| on_seg128(a, b, v)));
+    cuts.sort_unstable();
+    cuts.dedup();
+    if a > b {
+        cuts.reverse();
+    }
+    let ring2: Vec<Pt> = ring.iter().map(|p| [p[0] * 2, p[1] * 2]).collect();
+    cuts.windows(2)
+        .map(|w| point_in_ring_int([w[0][0] + w[1][0], w[0][1] + w[1][1]], &ring2))
+        .collect()
+}
+
 /// Validates a room region with optional holes:
 /// - outer and each hole are simple rings
 /// - every hole lies strictly inside outer (no hole vertex outside outer, no hole edge crosses outer;
@@ -358,16 +376,10 @@ pub fn validate_room_region(reg: &RoomRegion) -> Res<(Vec<Pt>, Vec<Vec<Pt>>)> {
     let mut holes_ccw = Vec::with_capacity(reg.holes.len());
     for h in &reg.holes {
         let h_ccw = validate_simple_ccw(h)?;
-        // Check hole edges vs outer edges: no proper crossing and no shared collinear overlap
+        // Every hole edge, split at the outer vertices on it, must be strictly inside outer piecewise
         for i in 0..h_ccw.len() {
             let a = h_ccw[i];
             let b = h_ccw[(i + 1) % h_ccw.len()];
-            // Midpoint in 2x integer space must be strictly inside outer
-            let mid2 = [a[0] + b[0], a[1] + b[1]];
-            let outer2: Vec<Pt> = outer.iter().map(|p| [p[0] * 2, p[1] * 2]).collect();
-            if point_in_ring_int(mid2, &outer2) != PtLoc::In {
-                return Err(format!("HOLE_NOT_STRICTLY_INSIDE_OUTER {} at {a:?}..{b:?}", reg.id));
-            }
             for j in 0..outer.len() {
                 let u = outer[j];
                 let v = outer[(j + 1) % outer.len()];
@@ -375,22 +387,23 @@ pub fn validate_room_region(reg: &RoomRegion) -> Res<(Vec<Pt>, Vec<Vec<Pt>>)> {
                     return Err(format!("HOLE_CROSSES_OUTER {}", reg.id));
                 }
             }
+            if sub_piece_statuses(a, b, &outer).iter().any(|&s| s != PtLoc::In) {
+                return Err(format!("HOLE_NOT_STRICTLY_INSIDE_OUTER {} at {a:?}..{b:?}", reg.id));
+            }
         }
         holes_ccw.push(h_ccw);
     }
-    // Check pairwise hole disjointness (no crossing, no nesting, no shared edges)
+    // Check pairwise hole disjointness (no crossing, no nesting, no shared edges), both directions
     for i in 0..holes_ccw.len() {
-        for j in (i + 1)..holes_ccw.len() {
+        for j in 0..holes_ccw.len() {
+            if i == j {
+                continue;
+            }
             let hi = &holes_ccw[i];
             let hj = &holes_ccw[j];
             for e1 in 0..hi.len() {
                 let a = hi[e1];
                 let b = hi[(e1 + 1) % hi.len()];
-                let mid2 = [a[0] + b[0], a[1] + b[1]];
-                let hj2: Vec<Pt> = hj.iter().map(|p| [p[0] * 2, p[1] * 2]).collect();
-                if point_in_ring_int(mid2, &hj2) != PtLoc::Out {
-                    return Err(format!("HOLES_OVERLAP_OR_SHARE_EDGE {}", reg.id));
-                }
                 for e2 in 0..hj.len() {
                     let u = hj[e2];
                     let v = hj[(e2 + 1) % hj.len()];
@@ -398,12 +411,9 @@ pub fn validate_room_region(reg: &RoomRegion) -> Res<(Vec<Pt>, Vec<Vec<Pt>>)> {
                         return Err(format!("HOLES_CROSS {}", reg.id));
                     }
                 }
-            }
-            // Also check if hj is nested inside hi
-            let mid2 = [hj[0][0] + hj[1][0], hj[0][1] + hj[1][1]];
-            let hi2: Vec<Pt> = hi.iter().map(|p| [p[0] * 2, p[1] * 2]).collect();
-            if point_in_ring_int(mid2, &hi2) != PtLoc::Out {
-                return Err(format!("HOLES_NESTED_OR_SHARE_EDGE {}", reg.id));
+                if sub_piece_statuses(a, b, hj).iter().any(|&s| s != PtLoc::Out) {
+                    return Err(format!("HOLES_OVERLAP_NESTED_OR_SHARE_EDGE {}", reg.id));
+                }
             }
         }
     }
@@ -428,6 +438,57 @@ fn prepare_region(reg: &RoomRegion) -> Res<PreparedRegion> {
         hole_tris,
         exact_area_mm2: BigRat::new(BigInt::from_i128(area2), BigInt::from_i128(2)),
     })
+}
+
+/// Exact area of (l.outer \ l.holes) ∩ (u.outer \ u.holes) by inclusion-exclusion over
+/// pairwise-disjoint holes.
+fn pair_overlap_exact(l: &PreparedRegion, u: &PreparedRegion) -> BigRat {
+    let mut ov = poly_pair_area_exact(&l.outer_tris, &u.outer_tris);
+    if ov.is_zero() {
+        return ov;
+    }
+    for lh in &l.hole_tris {
+        let sub = poly_pair_area_exact(lh, &u.outer_tris);
+        if !sub.is_zero() {
+            ov = &ov - &sub;
+        }
+    }
+    for uh in &u.hole_tris {
+        let sub = poly_pair_area_exact(&l.outer_tris, uh);
+        if !sub.is_zero() {
+            ov = &ov - &sub;
+        }
+    }
+    for lh in &l.hole_tris {
+        for uh in &u.hole_tris {
+            let add = poly_pair_area_exact(lh, uh);
+            if !add.is_zero() {
+                ov = &ov + &add;
+            }
+        }
+    }
+    ov
+}
+
+/// Exact positive-area overlaps between rooms of ONE storey, as (i, j, area_mm2) with i < j.
+/// L0.4 fix: L0.3 only rejected proper edge crossings and same-side edge reuse, so a room
+/// nested inside another room's interior (no shared edges) compiled silently.
+pub fn pairwise_overlaps(regions: &[RoomRegion]) -> Res<Vec<(usize, usize, BigRat)>> {
+    let prepared = regions.iter().map(prepare_region).collect::<Res<Vec<_>>>()?;
+    let boxes: Vec<[i64; 4]> = regions.iter().map(|r| bbox(&r.outer)).collect();
+    let mut out = Vec::new();
+    for i in 0..prepared.len() {
+        for j in (i + 1)..prepared.len() {
+            if bbox_disjoint(boxes[i], boxes[j]) {
+                continue;
+            }
+            let ov = pair_overlap_exact(&prepared[i], &prepared[j]);
+            if ov.is_pos() {
+                out.push((i, j, ov));
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug)]
@@ -476,31 +537,7 @@ pub fn compute_2lsb(lower: &[RoomRegion], upper: &[RoomRegion]) -> Res<Slab2LsbR
     let mut interfaces = Vec::new();
     for l in &low_p {
         for u in &up_p {
-            // Exact inclusion-exclusion over pairwise-disjoint holes
-            let mut ov = poly_pair_area_exact(&l.outer_tris, &u.outer_tris);
-            if ov.is_zero() {
-                continue;
-            }
-            for lh in &l.hole_tris {
-                let sub = poly_pair_area_exact(lh, &u.outer_tris);
-                if !sub.is_zero() {
-                    ov = &ov - &sub;
-                }
-            }
-            for uh in &u.hole_tris {
-                let sub = poly_pair_area_exact(&l.outer_tris, uh);
-                if !sub.is_zero() {
-                    ov = &ov - &sub;
-                }
-            }
-            for lh in &l.hole_tris {
-                for uh in &u.hole_tris {
-                    let add = poly_pair_area_exact(lh, uh);
-                    if !add.is_zero() {
-                        ov = &ov + &add;
-                    }
-                }
-            }
+            let ov = pair_overlap_exact(l, u);
             if ov.is_pos() {
                 let lc = low_covered.get(&l.id).unwrap();
                 low_covered.insert(l.id.clone(), lc + &ov);

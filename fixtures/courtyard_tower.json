@@ -106,7 +106,7 @@
     }
   ],
   "stairs": [
-    { "rooms": ["L1_CourtyardLobby", "L2_StudioWest"] },
-    { "rooms": ["L2_StudioWest", "L3_Penthouse"] }
+    { "id": "ST_A", "rooms": ["L1_CourtyardLobby", "L2_StudioWest"], "entries": [[3000, 8000], [3000, 8000]], "nosing_length_m": 7.25 },
+    { "id": "ST_B", "rooms": ["L2_StudioWest", "L3_Penthouse"], "entries": [[3000, 7000], [3000, 7000]] }
   ]
 }
