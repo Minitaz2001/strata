@@ -1,6 +1,6 @@
-//! Hardened exact-predicate 2D visibility graph & certified f64 egress distance (Strata L0.3).
+﻿//! Hardened exact-predicate 2D visibility graph & certified f64 egress distance (Strata L0.3).
 //!
-//! Incorporates all Opus 5.5 audit fixes for K4 & §d:
+//! Incorporates all Opus 5.5 audit fixes for K4 & Â§d:
 //! - Validates polygon-with-holes via `slab::validate_room_region` (rejects edge-sharing holes,
 //!   holes outside outer, and nested holes -> eliminates the K4.1 seam walk-through bug!).
 //! - Enforces r-set regularization cl(int(F)): a segment running ON a boundary must have at least
@@ -11,7 +11,7 @@
 //! - Honest metric reporting: visibility edges are exact-predicate verified; path lengths are
 //!   f64 sums of square roots with an explicit rounding bound `eps_bound_m` and `clearance_mm: 0`.
 
-use crate::num::{cross128, floor_div128, isqrt128, len_from_sq, on_seg128, proper_cross128, BigInt, BigRat, Pt};
+use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, on_seg128, proper_cross128, BigInt, BigRat, Pt};
 use crate::slab::{point_in_ring_int, validate_room_region, PtLoc, RoomRegion};
 use serde_json::{json, Value as V};
 use std::cmp::Ordering;
@@ -673,13 +673,22 @@ impl ClearanceRegion {
         (out, skipped)
     }
 
-    /// +1 if the region interior is LEFT of a->b where [a, b] lies on one boundary edge, -1 if right.
+    /// +1 if the region interior is LEFT of a->b where [a, b] lies on the boundary, -1 if right.
+    /// L0.5 fix: [a, b] may straddle collinear boundary vertices (a T-junction inside a door span is
+    /// legal in `building/1`); L0.4 required one edge to contain both ends and rejected such doors
+    /// with PORTAL_NOT_ON_ROOM_BOUNDARY. Any collinear boundary edge overlapping (a, b) with positive
+    /// length decides the side (boundary edges of a valid region never overlap each other).
     pub fn interior_side(&self, a: Pt, b: Pt) -> Option<i64> {
+        let d = ((b[0] - a[0]) as i128, (b[1] - a[1]) as i128);
+        let dd = d.0 * d.0 + d.1 * d.1;
         let along = |u: Pt, v: Pt| -> Option<bool> {
-            if on_seg128(u, v, a) && on_seg128(u, v, b) {
-                let dot = (v[0] - u[0]) as i128 * (b[0] - a[0]) as i128
-                    + (v[1] - u[1]) as i128 * (b[1] - a[1]) as i128;
-                Some(dot > 0)
+            if dd == 0 || cross128(u, v, a) != 0 || cross128(u, v, b) != 0 {
+                return None;
+            }
+            let t = |p: Pt| (p[0] - a[0]) as i128 * d.0 + (p[1] - a[1]) as i128 * d.1;
+            let (tu, tv) = (t(u), t(v));
+            if tu.min(tv).max(0) < tu.max(tv).min(dd) {
+                Some(tv > tu)
             } else {
                 None
             }
@@ -765,9 +774,166 @@ pub fn shortest_egress_clearance(
     })
 }
 
+// ===========================================================================
+// L0.5: multi-portal open-plan crossings + dense worst-case source sampling
+// ===========================================================================
+
+/// Exact lattice anchors on the portal segment [a, b] for open-plan crossings.
+///
+/// Lattice points of the segment are P_i = a + i u (u = (b - a) / g, g = gcd). Anchors are the
+/// midpoint index m = g / 2 plus every index m + j s (s = lattice steps per `step` mm, at least
+/// ceil(g / 64)), restricted to the inset window [i_lo, g - i_lo] where i_lo is the first index at
+/// least `inset` from either end. The index grid depends only on (a, b, step), never on `inset`, so
+/// the anchors at clearance c are a SUBSET of the anchors at clearance 0 (monotonicity) and always
+/// contain the L0.4 midpoint (multi-portal travel <= midpoint-only travel). `step <= 0` returns the
+/// midpoint alone (the L0.4 portal model). Empty when the window is pinched.
+pub fn portal_anchors(a: Pt, b: Pt, inset: i64, step: i64) -> Vec<Pt> {
+    let (dx, dy) = ((b[0] - a[0]) as i128, (b[1] - a[1]) as i128);
+    let g = gcd128(dx, dy);
+    if g == 0 {
+        return Vec::new();
+    }
+    let u = (dx / g, dy / g);
+    let l2 = u.0 * u.0 + u.1 * u.1;
+    let inset = inset.max(0) as i128;
+    let mut i_lo = isqrt128(inset * inset / l2);
+    while i_lo * i_lo * l2 < inset * inset {
+        i_lo += 1;
+    }
+    let i_hi = g - i_lo;
+    if i_lo > i_hi {
+        return Vec::new();
+    }
+    let at = |i: i128| -> Pt { [a[0] + (i * u.0) as i64, a[1] + (i * u.1) as i64] };
+    let m = g / 2;
+    if step <= 0 {
+        return if (i_lo..=i_hi).contains(&m) { vec![at(m)] } else { Vec::new() };
+    }
+    let st = step as i128;
+    let mut s = isqrt128(st * st / l2).max(1);
+    while (s + 1) * (s + 1) * l2 <= st * st {
+        s += 1;
+    }
+    let s = s.max((g + 63) / 64);
+    let first = m - (m - i_lo) / s * s;
+    (0..)
+        .map(|k| first + k * s)
+        .take_while(|&i| i <= i_hi)
+        .map(at)
+        .collect()
+}
+
+/// Octagon support distance samples along the free (left) side of the directed wall edge u -> v:
+/// m + 1 evenly spaced exact offset points (m = ceil(|uv| / spacing)) on the line n.p = n.u + h_K(n),
+/// each rounded to the admissible lattice corner nearest the line (Nanbeige P1b, audited).
+pub fn offset_edge_samples(u: Pt, v: Pt, c: i64, spacing: i64) -> Vec<Pt> {
+    let n = (-(v[1] as i128 - u[1] as i128), v[0] as i128 - u[0] as i128);
+    let h = if c > 0 {
+        clearance_octagon(c).iter().map(|k| n.0 * k[0] as i128 + n.1 * k[1] as i128).max().unwrap()
+    } else {
+        0
+    };
+    let rhs = n.0 * u[0] as i128 + n.1 * u[1] as i128 + h;
+    let l2 = n.0 * n.0 + n.1 * n.1;
+    let sp = spacing.max(1) as i128;
+    let mut m = isqrt128(l2 / (sp * sp)).max(1);
+    while m * m * sp * sp < l2 {
+        m += 1;
+    }
+    let mut out: Vec<Pt> = Vec::new();
+    for j in 0..=m {
+        // O_j = u + (v - u) j / m + n h / l2 over the common denominator m * l2 (|.| < 2^110)
+        let den = m * l2;
+        let ox = u[0] as i128 * den + (v[0] as i128 - u[0] as i128) * j * l2 + n.0 * h * m;
+        let oy = u[1] as i128 * den + (v[1] as i128 - u[1] as i128) * j * l2 + n.1 * h * m;
+        let (fx, fy) = (floor_div128(ox, den), floor_div128(oy, den));
+        let mut best: Option<(i128, Pt)> = None;
+        for (ex, ey) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let p = [(fx + ex) as i64, (fy + ey) as i64];
+            let val = n.0 * p[0] as i128 + n.1 * p[1] as i128;
+            if val >= rhs && best.map_or(true, |b| val < b.0) {
+                best = Some((val, p));
+            }
+        }
+        let p = best.expect("a unit square through a point of the line has a corner on each side").1;
+        if out.last() != Some(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+impl ClearanceRegion {
+    /// L0.5 dense worst-case candidates (exact lattice points in the closed free space): the L0.4
+    /// corner sources, every free bend vertex (expanded hole corners), offset samples along every
+    /// outer and hole edge at the octagon support distance, and an interior lattice grid. The grid
+    /// pitch is `spacing`, widened so the grid stays below ~4096 points.
+    pub fn worst_case_candidates(&self, spacing: i64) -> Vec<Pt> {
+        let mut out: Set<Pt> = self.corner_sources().0.into_iter().collect();
+        out.extend(self.candidate_nodes());
+        let bb = bbox4(&self.outer);
+        let (w, h) = ((bb[2] - bb[0]) as i128, (bb[3] - bb[1]) as i128);
+        let mut sp = spacing.max(1) as i128;
+        while (w / sp + 1) * (h / sp + 1) > 4096 {
+            sp *= 2;
+        }
+        let c = self.clearance;
+        let n = self.outer.len();
+        for i in 0..n {
+            out.extend(offset_edge_samples(self.outer[i], self.outer[(i + 1) % n], c, sp as i64));
+        }
+        for hole in &self.holes {
+            let hn = hole.len();
+            for i in 0..hn {
+                // CCW hole: the free side is on the right of h[i] -> h[i+1], i.e. left of the reverse
+                out.extend(offset_edge_samples(hole[(i + 1) % hn], hole[i], c, sp as i64));
+            }
+        }
+        let sp = sp as i64;
+        let (x0, y0) = (bb[0].div_euclid(sp) * sp, bb[1].div_euclid(sp) * sp);
+        let mut y = y0;
+        while y <= bb[3] {
+            let mut x = x0;
+            while x <= bb[2] {
+                out.insert([x, y]);
+                x += sp;
+            }
+            y += sp;
+        }
+        out.into_iter().filter(|&p| self.point_free(p)).collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Multi-room / multi-storey building egress
 // ---------------------------------------------------------------------------
+
+/// Which rooms get the L0.5 dense worst-case source sampler when no explicit sources are given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sampler {
+    /// L0.4 behaviour: corners only (a weak lower bound in rooms with holes)
+    Corners,
+    /// dense sampling in rooms with holes, corners elsewhere (default)
+    Holes,
+    /// dense sampling in every room
+    All,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EgressOptions {
+    pub clearance_mm: i64,
+    /// open-plan anchor pitch along `virtual` portals (mm); 0 = L0.4 midpoint-only crossing
+    pub portal_spacing_mm: i64,
+    /// dense worst-case sampling pitch (mm)
+    pub sample_mm: i64,
+    pub sampler: Sampler,
+}
+
+impl EgressOptions {
+    pub fn new(clearance_mm: i64) -> Self {
+        Self { clearance_mm, portal_spacing_mm: 500, sample_mm: 500, sampler: Sampler::Holes }
+    }
+}
 
 pub struct EgressRoomInput {
     pub id: String,
@@ -825,8 +991,9 @@ pub fn building_egress(
     rooms: &[EgressRoomInput],
     portals: &[PortalInput],
     stairs: &[StairInput],
-    clearance_mm: i64,
+    opts: &EgressOptions,
 ) -> Res<V> {
+    let clearance_mm = opts.clearance_mm;
     if clearance_mm < 0 || clearance_mm > 100_000 {
         return Err("CLEARANCE_RANGE".into());
     }
@@ -853,15 +1020,32 @@ pub fn building_egress(
     }
     let mut links: Vec<(usize, Option<usize>, f64, Hop)> = Vec::new(); // (u, v or EXIT, w, hop)
 
-    // Occupant sources
+    // Occupant sources: explicit, or corners (+ the L0.5 dense worst-case sampler, evaluated as
+    // Dijkstra queries after the solve rather than as graph nodes)
     let mut room_sources: Vec<Vec<(Pt, Option<usize>)>> = Vec::with_capacity(rooms.len());
     let mut skipped_corners = vec![0usize; rooms.len()];
+    let mut room_dense: Vec<Vec<Pt>> = vec![Vec::new(); rooms.len()];
+    let mut sampler_of: Vec<&str> = vec!["explicit"; rooms.len()];
     for (ri, r) in rooms.iter().enumerate() {
         let srcs: Vec<Pt> = match &r.sources {
             Some(v) => v.iter().map(|&p| s2(p)).collect(),
             None => {
                 let (s, k) = regs[ri].corner_sources();
                 skipped_corners[ri] = k;
+                let dense = match opts.sampler {
+                    Sampler::Corners => false,
+                    Sampler::Holes => !r.region.holes.is_empty(),
+                    Sampler::All => true,
+                };
+                sampler_of[ri] = if dense { "dense" } else { "corners" };
+                if dense {
+                    let corners: Set<Pt> = s.iter().copied().collect();
+                    room_dense[ri] = regs[ri]
+                        .worst_case_candidates(2 * opts.sample_mm.max(1))
+                        .into_iter()
+                        .filter(|p| !corners.contains(p))
+                        .collect();
+                }
                 s
             }
         };
@@ -876,6 +1060,7 @@ pub fn building_egress(
     // Portals (doors, virtual boundary pieces, exterior exits)
     let mut pinched: Vec<V> = Vec::new();
     let mut blocked_sides: Vec<V> = Vec::new();
+    let mut portal_anchor_count = 0usize;
     for po in portals {
         let (a2, b2) = (s2(po.a), s2(po.b));
         let d = ((po.b[0] - po.a[0]) as i128, (po.b[1] - po.a[1]) as i128);
@@ -888,6 +1073,17 @@ pub fn building_egress(
             continue;
         }
         let mid: Pt = [po.a[0] + po.b[0], po.a[1] + po.b[1]];
+        // L0.5: open-plan pieces are crossed at every lattice anchor (always including the midpoint),
+        // doors at their midpoint as in L0.4
+        let anchors: Vec<Pt> = if po.virtual_portal && opts.portal_spacing_mm > 0 {
+            portal_anchors(a2, b2, c2, 2 * opts.portal_spacing_mm)
+        } else {
+            vec![mid]
+        };
+        if anchors.is_empty() {
+            pinched.push(json!({"portal": po.id, "virtual": po.virtual_portal}));
+            continue;
+        }
         // approach offset along the LEFT normal of a->b
         let off: Pt = if clearance_mm == 0 {
             [0, 0]
@@ -908,26 +1104,46 @@ pub fn building_egress(
                 depth += 1.0;
             }
         };
-        let mut sides: Vec<Option<(usize, Pt)>> = Vec::new();
+        let mut side_of: Vec<i64> = Vec::new();
         for room in std::iter::once(po.room_a).chain(po.room_b) {
-            let side = regs[room]
-                .interior_side(a2, b2)
-                .ok_or_else(|| format!("PORTAL_NOT_ON_ROOM_BOUNDARY {} {}", po.id, rooms[room].id))?;
-            let app = [mid[0] + side * off[0], mid[1] + side * off[1]];
-            if regs[room].point_free(app) {
-                sides.push(Some((add_node(&mut node_of, &mut node_pt, room, app), app)));
-            } else {
+            side_of.push(
+                regs[room]
+                    .interior_side(a2, b2)
+                    .ok_or_else(|| format!("PORTAL_NOT_ON_ROOM_BOUNDARY {} {}", po.id, rooms[room].id))?,
+            );
+        }
+        let mut crossed = false;
+        let mut blocked_rooms: Set<usize> = Set::new();
+        for &at in &anchors {
+            let mut sides: Vec<Option<(usize, Pt)>> = Vec::new();
+            for (k, room) in std::iter::once(po.room_a).chain(po.room_b).enumerate() {
+                let app = [at[0] + side_of[k] * off[0], at[1] + side_of[k] * off[1]];
+                if regs[room].point_free(app) {
+                    sides.push(Some((add_node(&mut node_of, &mut node_pt, room, app), app)));
+                } else {
+                    blocked_rooms.insert(room);
+                    sides.push(None);
+                }
+            }
+            match (po.room_b, sides.as_slice()) {
+                (None, [Some((u, app))]) => {
+                    links.push((*u, None, len2_m(*app, at), Hop::Exit(at)));
+                    crossed = true;
+                }
+                (Some(_), [Some((u, pa)), Some((v, pb))]) => {
+                    links.push((*u, Some(*v), len2_m(*pa, at) + len2_m(at, *pb), Hop::Throat(at)));
+                    crossed = true;
+                }
+                _ => {}
+            }
+        }
+        // a side is reported blocked only when no anchor of the portal could be crossed
+        if !crossed {
+            for room in blocked_rooms {
                 blocked_sides.push(json!({"portal": po.id, "room": rooms[room].id}));
-                sides.push(None);
             }
         }
-        match (po.room_b, sides.as_slice()) {
-            (None, [Some((u, app))]) => links.push((*u, None, len2_m(*app, mid), Hop::Exit(mid))),
-            (Some(_), [Some((u, pa)), Some((v, pb))]) => {
-                links.push((*u, Some(*v), len2_m(*pa, mid) + len2_m(mid, *pb), Hop::Throat(mid)))
-            }
-            _ => {}
-        }
+        portal_anchor_count += anchors.len();
     }
 
     // Stairs
@@ -1029,6 +1245,29 @@ pub fn building_egress(
         out
     };
 
+    // Dense worst-case queries: f(s) = min over room nodes v visible from s of dist[v] + |s - v|,
+    // tested in increasing order of that cost so the first visible node is the minimiser.
+    let mut dense_best: Vec<Option<(f64, Pt, usize)>> = vec![None; rooms.len()];
+    let mut dense_unreachable = vec![0usize; rooms.len()];
+    for ri in 0..rooms.len() {
+        if room_dense[ri].is_empty() {
+            continue;
+        }
+        let ids: Vec<usize> = node_of[ri].values().copied().filter(|&v| dist[v].is_finite()).collect();
+        for &s in &room_dense[ri] {
+            let mut cand: Vec<(f64, usize)> = ids.iter().map(|&v| (dist[v] + len2_m(s, node_pt[v].1), v)).collect();
+            cand.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(Ordering::Equal).then(x.1.cmp(&y.1)));
+            match cand.into_iter().find(|&(_, v)| regs[ri].visible(s, node_pt[v].1)) {
+                Some((d, v)) => {
+                    if dense_best[ri].map_or(true, |b| d > b.0) {
+                        dense_best[ri] = Some((d, s, v));
+                    }
+                }
+                None => dense_unreachable[ri] += 1,
+            }
+        }
+    }
+
     let mut rooms_json = Vec::new();
     let mut unreachable: Vec<String> = Vec::new();
     let mut max_building: Option<f64> = None;
@@ -1054,7 +1293,33 @@ pub fn building_egress(
             }
             srcs.push(json!({"at": half(p), "travel_m": d}));
         }
-        let travel = if all_ok { worst.map(|w| w.0) } else { None };
+        let listed = worst.map(|w| w.0);
+        if dense_unreachable[ri] > 0 {
+            all_ok = false;
+        }
+        if room_sources[ri].is_empty() && dense_best[ri].is_some() && dense_unreachable[ri] == 0 {
+            all_ok = true; // every corner was pinched away but the dense samples all reach an exit
+        }
+        // the dense worst point replaces the listed worst only when strictly farther
+        let dense_wins = match (listed, dense_best[ri]) {
+            (Some(l), Some(d)) => d.0 > l,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let (travel_pt, path) = if dense_wins {
+            let d = dense_best[ri].unwrap();
+            max_any = max_any.max(d.0);
+            let mut p = vec![wp(ri, d.1)];
+            p.extend(path_of(d.2));
+            p.dedup();
+            (Some((d.0, d.1)), p)
+        } else {
+            match worst {
+                Some(w) => (Some((w.0, w.2)), path_of(w.1)),
+                None => (None, Vec::new()),
+            }
+        };
+        let travel = if all_ok { travel_pt.map(|w| w.0) } else { None };
         match travel {
             Some(t) => max_building = Some(max_building.map_or(t, |m| m.max(t))),
             None => unreachable.push(r.id.clone()),
@@ -1063,11 +1328,16 @@ pub fn building_egress(
             "room": r.id,
             "storey": r.storey,
             "travel_m": travel,
-            "worst_source": worst.map(|w| half(w.2)),
-            "path": worst.map(|w| path_of(w.1)).unwrap_or_default(),
+            "worst_source": travel_pt.map(|w| half(w.1)),
+            "path": path,
             "sources": srcs,
             "sources_not_clear": not_clear,
             "corner_sources_skipped": skipped_corners[ri],
+            "sampler": sampler_of[ri],
+            "listed_travel_m": listed,
+            "dense_samples": room_dense[ri].len(),
+            "dense_unreachable": dense_unreachable[ri],
+            "sample_mm": if room_dense[ri].is_empty() { V::Null } else { json!(opts.sample_mm) },
         }));
     }
 
@@ -1078,7 +1348,15 @@ pub fn building_egress(
         } else {
             "free space R (-) K, K = integer octagon circumscribing the clearance disk: mitered convex room corners, 3-facet beveled hole / reflex corners (polygonal, not circular arcs), wall offsets in [c, 1.0824c]"
         },
-        "portal_model": "doors and open-plan (virtual) boundary pieces are crossed through their exact midpoint; for virtual pieces this is a conservative upper bound",
+        "portal_model": if opts.portal_spacing_mm > 0 {
+            "doors are crossed at their exact midpoint; open-plan (virtual) pieces at every exact lattice anchor of a midpoint-centred grid (anchors at clearance c are a subset of those at 0 and always include the midpoint), so travel is <= the L0.4 midpoint-only model and converges to the true crossing as the pitch shrinks"
+        } else {
+            "doors and open-plan (virtual) boundary pieces are crossed through their exact midpoint (L0.4 model; an upper bound for virtual pieces)"
+        },
+        "portal_spacing_mm": opts.portal_spacing_mm,
+        "portal_anchors": portal_anchor_count,
+        "sampler": match opts.sampler { Sampler::Corners => "corners", Sampler::Holes => "holes", Sampler::All => "all" },
+        "sample_mm": opts.sample_mm,
         "eps_bound_m": (n as f64 + 2.0) * f64::EPSILON * max_any.max(1.0),
         "max_building_travel_m": max_building,
         "unreachable_rooms": unreachable,

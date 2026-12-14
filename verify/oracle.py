@@ -5,7 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 import numpy as np
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "target" / "release" / "strata-l0.exe"
@@ -113,8 +114,10 @@ def main():
 
     # 5./6. Building egress at 0 and 305 mm: path validity, clearance, length, monotonicity
     n_legs = 0
-    for label, raw in [("courtyard_tower", tower_raw), ("atrium_ring", atrium_raw)]:
+    ring3_raw = json.loads((ROOT / "fixtures" / "three_storey_ring.json").read_text(encoding="utf-8"))
+    for label, raw in [("courtyard_tower", tower_raw), ("atrium_ring", atrium_raw), ("three_storey_ring", ring3_raw)]:
         polys = storey_polys(raw)
+        vlines = virtual_boundaries(raw)
         res = {}
         for c in (0, 305):
             doc = json.loads(json.dumps(raw))
@@ -136,7 +139,10 @@ def main():
                     length += seg.length / 1000.0
                     hosts = [p for p in polys[a[0]].values() if p.buffer(1e-6).contains(seg)]
                     assert hosts, f"{label} c={c}: leg {a}->{b} leaves every room"
-                    throat = (a[1], a[2]) in portal_mids[a[0]] or (b[1], b[2]) in portal_mids[a[0]]
+                    # throat legs end ON the wall by design: door midpoints and (L0.5) any anchor on an
+                    # open-plan boundary
+                    on_virtual = any(g.distance(Point(q)) < 1e-6 for q in [(a[1], a[2]), (b[1], b[2])] for g in vlines[a[0]])
+                    throat = (a[1], a[2]) in portal_mids[a[0]] or (b[1], b[2]) in portal_mids[a[0]] or on_virtual
                     if c > 0 and not throat:
                         clear = max(seg.distance(p.boundary) for p in hosts)
                         assert clear >= c - 1e-6, f"{label}: leg {a}->{b} clearance {clear} < {c}"
@@ -150,6 +156,175 @@ def main():
                 assert s1["travel_m"] >= s0["travel_m"] - 1e-12, (label, room, s0, s1)
     print(f"OK 5: building egress paths valid in Shapely ({n_legs} legs), 305 mm clearance held off-throat, lengths == travel_m")
     print("OK 6: explicit-source travel monotone: d(305 mm) >= d(0 mm) on every source")
+
+    # ---------------------------------------------------------------- L0.5
+    fixtures = [("courtyard_tower", tower_raw), ("atrium_ring", atrium_raw), ("three_storey_ring", ring3_raw)]
+
+    # 7. multi-portal open-plan crossings never lengthen travel vs the L0.4 midpoint-only model
+    n_cmp, gains = 0, []
+    for label, raw in fixtures:
+        for c in (0, 305):
+            runs = {}
+            for sp in (0, 500):
+                doc = json.loads(json.dumps(raw))
+                doc["egress"] = {"clearance_mm": c, "portal_spacing_mm": sp}
+                runs[sp] = run_strata(doc)["building_egress"]
+            eps = max(runs[0]["eps_bound_m"], runs[500]["eps_bound_m"])
+            for r0, r1 in zip(runs[0]["rooms"], runs[500]["rooms"]):
+                assert r0["room"] == r1["room"]
+                if r0["travel_m"] is None:
+                    continue
+                assert r1["travel_m"] is not None and r1["travel_m"] <= r0["travel_m"] + eps, (label, c, r0["room"])
+                gains.append(r0["travel_m"] - r1["travel_m"])
+                n_cmp += 1
+    print(f"OK 7: multi-portal travel <= midpoint-only on {n_cmp} room/clearance pairs (max gain {max(gains):.3f} m)")
+
+    # 8. dense worst-case sampler vs an independent Shapely visibility-graph brute force + analytic value
+    wide = wide_hole_doc()
+    out = run_strata(wide)["building_egress"]["rooms"][0]
+    analytic = (2 * 4000 * 2 ** 0.5 + 2000) / 1000.0  # around the hole to the far wall midpoint
+    assert out["sampler"] == "dense"
+    check_close(out["travel_m"], analytic, 1e-9, "dense worst-case on the wide-hole room")
+    assert out["worst_source"] == [5000.0, 10000.0], out["worst_source"]
+    brute = brute_force_worst(Polygon([(0, 0), (10000, 0), (10000, 10000), (0, 10000)],
+                                      [[(1000, 4000), (9000, 4000), (9000, 6000), (1000, 6000)]]), (5000, 0), 125)
+    assert analytic - 0.05 <= brute <= analytic + 1e-6, (brute, analytic)
+    assert out["listed_travel_m"] < analytic - 1.0, out["listed_travel_m"]  # L0.4 corners: weak bound
+    print(f"OK 8: dense sampler {out['travel_m']:.6f} m == analytic {analytic:.6f} (brute force {brute:.6f}; L0.4 corners {out['listed_travel_m']:.6f})")
+
+    # 9. scene buffers: exact floor tilings, 2LSB slab pieces vs Shapely, egress polylines == building_egress
+    for label, raw in fixtures:
+        doc = json.loads(json.dumps(raw))
+        doc["scene"] = True
+        out = run_strata(doc)
+        sc = out["scene"]
+        polys = storey_polys(raw)
+        for st in sc["storeys"]:
+            for r in st["rooms"]:
+                tri = r["floor_tris"]
+                tris = [Polygon([(tri[i], tri[i + 1]), (tri[i + 2], tri[i + 3]), (tri[i + 4], tri[i + 5])]) for i in range(0, len(tri), 6)]
+                assert all(t.exterior.is_ccw for t in tris), (label, r["id"])
+                pol = polys[st["id"]][r["id"]]
+                check_close(sum(t.area for t in tris), pol.area, 1e-6, f"{label} {r['id']} floor area")
+                assert unary_union(tris).symmetric_difference(pol).area < 1e-3, (label, r["id"])
+        for sl in sc["slabs"]:
+            lo_id, up_id = sl["between"]
+            for pc in sl["pieces"]:
+                loops = pc["loops"]
+                outer = [l for l in loops if Polygon(l).exterior.is_ccw]
+                holes = [l for l in loops if not Polygon(l).exterior.is_ccw]
+                shp = unary_union([Polygon(o) for o in outer]).difference(unary_union([Polygon(h) for h in holes]))
+                exact = int(pc["area_mm2_rat"][0]) / int(pc["area_mm2_rat"][1])
+                check_close(shp.area, exact, 1e-3, f"{label} slab piece {pc['lower']}/{pc['upper']} loops")
+                lo = polys[lo_id].get(pc["lower"])
+                up = polys[up_id].get(pc["upper"])
+                ref = lo.intersection(up) if (lo and up) else (lo.difference(unary_union(list(polys[up_id].values()))) if lo else up.difference(unary_union(list(polys[lo_id].values()))))
+                check_close(ref.area, exact, 1e-3, f"{label} slab piece {pc['lower']}/{pc['upper']} vs Shapely")
+                assert shp.symmetric_difference(ref).area < 1e-3, (label, pc["lower"], pc["upper"])
+        for c in ("0", "305"):
+            doc2 = json.loads(json.dumps(raw))
+            doc2["egress"] = {"clearance_mm": int(c)}
+            eg = run_strata(doc2)["building_egress"]
+            z = {s["id"]: s["z_mm"] for s in raw["storeys"]}
+            for r, pr in zip(eg["rooms"], sc["egress"][c]["rooms"]):
+                assert pr["polyline"] == [[w[1], w[2], z[w[0]]] for w in r["path"]], (label, c, r["room"])
+                assert pr["travel_m"] == r["travel_m"]
+    print("OK 9: scene buffers: floor tilings == room polygons, 2LSB slab loops == Shapely overlay, 0/305 mm polylines == building_egress")
+
+    # 10. three_storey_ring.json: global loop survives three storeys
+    gh = run_strata(ring3_raw)["global_homology"]["closed_complex"]
+    vox = voxel_betti(ring3_raw, step=250)
+    assert gh["betti"] == vox == [1, 1, 0, 0], (gh["betti"], vox)
+    print("OK 10: three_storey_ring.json global beta == voxel oracle == [1, 1, 0, 0]")
+
+    # 11. building-aware strata.diff/1 issue gate via the CLI
+    base = run_strata(ring3_raw)
+    closed = json.loads(json.dumps(ring3_raw))
+    closed["storeys"][0]["doors"] = [d for d in closed["storeys"][0]["doors"] if d["id"] not in ("L1_Entry", "L1_NorthExit")]
+    refrag = json.loads(json.dumps(ring3_raw))
+    refrag["vertices"]["t0"] = [5000, 6000]
+    refrag["storeys"][0]["rooms"][0]["loop"] = ["o0", "o1", "s2", "t0", "s3"]
+    moved = json.loads(json.dumps(ring3_raw))
+    moved["vertices"]["c0"] = [8000, 6000]
+    moved["vertices"]["m0"] = [6000, 6000]
+    moved["vertices"]["m1"] = [6000, 12000]
+    moved["storeys"][1]["rooms"][3]["loop"] = ["s3", "m0", "m1", "n0"]
+    moved["storeys"][1]["rooms"].append({"id": "L2_Gallery", "loop": ["m0", "c0", "c3", "m1"]})
+    moved["storeys"][1]["doors"].append({"id": "L2_GW", "a": "gw0", "b": "gw1", "height": 2100, "rooms": ["L2_West", "L2_Gallery"]})
+    moved["vertices"]["gw0"] = [6000, 8000]
+    moved["vertices"]["gw1"] = [6000, 9000]
+    gates = {}
+    for name, doc in [("closed", closed), ("refrag", refrag), ("moved", moved)]:
+        rev = run_strata(doc)
+        assert "error" not in rev, (name, rev)
+        gates[name] = cli_diff(base, rev)
+    assert gates["refrag"]["issue_gate_blocked"] is False and gates["refrag"]["empty_wall_diff"] is True
+    assert gates["closed"]["issue_gate_blocked"] is True and gates["closed"]["blocked_codes"] == ["LOST_EXTERIOR"]
+    assert gates["moved"]["issue_gate_blocked"] is True and "HOST_CHANGED" in gates["moved"]["blocked_codes"]
+    print("OK 11: building diff gate: re-fragmented wall PASS, exits closed BLOCKED LOST_EXTERIOR, partition added BLOCKED HOST_CHANGED")
+
+
+def virtual_boundaries(raw):
+    """Shared open-plan boundaries per storey (L0.5 throat anchors lie anywhere on them)."""
+    verts = raw["vertices"]
+    out = {}
+    for s in raw["storeys"]:
+        rooms = {r["id"]: Polygon([verts[k] for k in r["loop"]]) for r in s["rooms"]}
+        out[s["id"]] = [rooms[a].boundary.intersection(rooms[b].boundary) for a, b in s.get("virtual", [])]
+    return out
+
+
+def wide_hole_doc():
+    verts = {"a": [0, 0], "b": [10000, 0], "c": [10000, 10000], "d": [0, 10000],
+             "h0": [1000, 4000], "h1": [9000, 4000], "h2": [9000, 6000], "h3": [1000, 6000],
+             "x0": [4500, 0], "x1": [5500, 0]}
+    return {"schema": "building/1", "vertices": verts, "storeys": [{
+        "id": "L1", "z_mm": 0, "height_mm": 3000,
+        "rooms": [{"id": "R", "loop": ["a", "b", "c", "d"], "holes": [{"kind": "courtyard", "loop": ["h0", "h1", "h2", "h3"]}]}],
+        "doors": [{"id": "X", "a": "x0", "b": "x1", "height": 2100, "rooms": ["R", "OUT"]}]}]}
+
+
+def brute_force_worst(poly, exit_pt, step):
+    """Independent zero-clearance geodesic worst case: Shapely visibility graph over the hole and
+    reflex vertices, Dijkstra from the exit, then every grid and boundary sample at `step` mm."""
+    import heapq
+    region = poly.buffer(1e-7)
+    nodes = [exit_pt] + [tuple(c) for r in [poly.exterior, *poly.interiors] for c in list(r.coords)[:-1]]
+    vis = lambda p, q: region.covers(LineString([p, q])) if p != q else True
+    dist = [float("inf")] * len(nodes)
+    dist[0] = 0.0
+    pq = [(0.0, 0)]
+    while pq:
+        d, i = heapq.heappop(pq)
+        if d > dist[i]:
+            continue
+        for j in range(len(nodes)):
+            if j != i and vis(nodes[i], nodes[j]):
+                nd = d + Point(nodes[i]).distance(Point(nodes[j]))
+                if nd < dist[j]:
+                    dist[j] = nd
+                    heapq.heappush(pq, (nd, j))
+    x0, y0, x1, y1 = poly.bounds
+    pts = [(x, y) for x in np.arange(x0, x1 + 1, step) for y in np.arange(y0, y1 + 1, step) if region.covers(Point(x, y))]
+    order = sorted(range(len(nodes)), key=lambda i: dist[i])
+    worst = 0.0
+    for p in pts:
+        best = min((dist[i] + Point(p).distance(Point(nodes[i])) for i in order if vis(p, nodes[i])), default=float("inf"))
+        worst = max(worst, best)
+    return worst / 1000.0
+
+
+def cli_diff(rev_a, rev_b):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fa, \
+         tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fb:
+        json.dump(rev_a, fa)
+        json.dump(rev_b, fb)
+        pa, pb = Path(fa.name), Path(fb.name)
+    try:
+        return json.loads(subprocess.check_output([str(EXE), "--diff", str(pa), str(pb)], text=True))
+    finally:
+        pa.unlink(missing_ok=True)
+        pb.unlink(missing_ok=True)
 
 
 def ring_stack_doc():

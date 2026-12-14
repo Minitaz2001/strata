@@ -11,7 +11,10 @@
 //! - Hardened regularized visibility-graph physical egress distances (honest f64 sum-of-roots + eps_bound)
 
 use crate::arrangement::{point_in_ring_rat, LevelOverlay};
-use crate::egress::{building_egress, segment_visible, shortest_egress, EgressRoomInput, PortalInput, StairInput};
+use crate::egress::{
+    building_egress, segment_visible, shortest_egress, EgressOptions, EgressRoomInput, PortalInput, Sampler, StairInput,
+};
+use crate::scene::{boundary_loops, f2, tris_of_poly};
 use crate::homology::{graph_homology, homology_json, verify_complex, Column};
 use crate::num::{cross128, gcd128, on_seg128, proper_cross128, BigRat, Pt};
 use crate::slab::{compute_2lsb, pairwise_overlaps, signed_area2, validate_room_region, RoomRegion, Slab2LsbResult};
@@ -703,6 +706,7 @@ fn compile_storey(
                 "rooms": [ids_with_out[mp.0], ids_with_out[mp.1]],
                 "fragments": pieces,
                 "area": d_area,
+                "height": ht,
             }));
         }
     }
@@ -861,7 +865,7 @@ fn f64_bbox(poly: &[Pt]) -> [f64; 4] {
 /// plane by an exact trapezoidal overlay of both plans (rational vertices), so every lower ceiling and
 /// upper floor is subdivided along the exact 2LSB overlay and shared slab pieces become single 2-cells
 /// with one 3-cell on each side. Verified over Z (d^2 = 0), unit +-1 coefficients, F_2 == F_p.
-fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circulation: V) -> Res<V> {
+fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circulation: V) -> Res<(V, Vec<LevelOverlay>)> {
     let ns = compiled.len();
     // ---- level overlays (level k = bottom plane of storey k; level ns = top roof plane)
     let mut overlays: Vec<LevelOverlay> = Vec::with_capacity(ns + 1);
@@ -1081,7 +1085,7 @@ fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circula
     }
     let comps = (0..rooms.len()).filter(|&i| root(&mut parent, i) == i).count();
 
-    Ok(json!({
+    Ok((json!({
         "closed_complex": {
             "betti": hom.betti,
             "euler": hom.euler,
@@ -1097,6 +1101,221 @@ fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circula
         "overlay_matches_2lsb_exact": true,
         "interior_solid_components": comps,
         "building_circulation_graph": circulation,
+    }), overlays))
+}
+
+/// L0.5 `egress` options: clearance_mm (0..=5000), portal_spacing_mm (0 = L0.4 midpoint-only),
+/// sample_mm (dense worst-case pitch), sampler: "holes" (default) | "all" | "corners".
+fn egress_options(e: &V, clearance_mm: i64) -> Res<EgressOptions> {
+    let mut o = EgressOptions::new(clearance_mm);
+    if !e["portal_spacing_mm"].is_null() {
+        o.portal_spacing_mm = e["portal_spacing_mm"]
+            .as_i64()
+            .filter(|c| (0..=100_000).contains(c))
+            .ok_or("BAD_PORTAL_SPACING_MM")?;
+    }
+    if !e["sample_mm"].is_null() {
+        o.sample_mm = e["sample_mm"].as_i64().filter(|c| (50..=100_000).contains(c)).ok_or("BAD_SAMPLE_MM")?;
+    }
+    o.sampler = match e["sampler"].as_str() {
+        None | Some("holes") => Sampler::Holes,
+        Some("all") => Sampler::All,
+        Some("corners") => Sampler::Corners,
+        Some(x) => return Err(format!("BAD_SAMPLER {x}")),
+    };
+    Ok(o)
+}
+
+/// 3-D egress polylines `[x, y, z]` (mm, z = storey floor) for every room's worst path.
+fn egress_polylines(eg: &V, compiled: &[StoreyCompiled]) -> V {
+    let z_of: Map<&str, i64> = compiled.iter().map(|sc| (sc.id.as_str(), sc.z_mm)).collect();
+    let rooms: Vec<V> = eg["rooms"]
+        .as_array()
+        .map(|rs| {
+            rs.iter()
+                .map(|r| {
+                    let pts: Vec<V> = r["path"]
+                        .as_array()
+                        .map(|p| {
+                            p.iter()
+                                .map(|w| {
+                                    let z = w[0].as_str().and_then(|s| z_of.get(s)).copied().unwrap_or(0);
+                                    json!([w[1], w[2], z])
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    json!({"room": r["room"], "storey": r["storey"], "travel_m": r["travel_m"], "polyline": pts})
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "clearance_mm": eg["clearance_mm"],
+        "max_building_travel_m": eg["max_building_travel_m"],
+        "eps_bound_m": eg["eps_bound_m"],
+        "unreachable_rooms": eg["unreachable_rooms"],
+        "pinched_portals": eg["pinched_portals"],
+        "rooms": rooms,
+    })
+}
+
+/// L0.5 directly renderable scene buffer for `building/1` (`"scene": true`). All lengths in mm.
+/// Floors are exact integer triangulations (rooms with holes use the CW-valid keyhole triangles,
+/// so courtyards stay open); slab pieces are the exact trapezoidal 2LSB overlay grouped per
+/// (lower, upper) room pair, with boundary loops (outer CCW, holes CW) and exact BigRat area.
+fn building_scene(
+    compiled: &[StoreyCompiled],
+    overlays: &[LevelOverlay],
+    stairs: &[StairInput],
+    egress: &[(i64, V)],
+) -> Res<V> {
+    let ns = compiled.len();
+    let mut bb = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+    let mut storeys = Vec::with_capacity(ns);
+    for sc in compiled {
+        let z = sc.z_mm as f64;
+        let top = |p: Pt| z + sc.height_mm as f64 + (sc.slope[0] * p[0] + sc.slope[1] * p[1]) as f64 / 1000.0;
+        let virt: Set<(String, String)> = sc
+            .wall_links
+            .iter()
+            .filter(|w| w.4)
+            .flat_map(|w| [(w.0.clone(), w.1.clone()), (w.1.clone(), w.0.clone())])
+            .collect();
+        let mut rooms = Vec::with_capacity(sc.room_ids.len());
+        for (ri, rid) in sc.room_ids.iter().enumerate() {
+            let mut floor: Vec<f64> = Vec::new();
+            let mut ceil: Vec<f64> = Vec::new();
+            for (_, poly) in sc.cell_polys.iter().filter(|(r, _)| *r == ri + 1) {
+                for t in tris_of_poly(poly)? {
+                    for p in t {
+                        floor.extend([p[0] as f64, p[1] as f64]);
+                        ceil.extend([p[0] as f64, p[1] as f64, top(p)]);
+                        bb[0] = bb[0].min(p[0] as f64);
+                        bb[1] = bb[1].min(p[1] as f64);
+                        bb[3] = bb[3].max(p[0] as f64);
+                        bb[4] = bb[4].max(p[1] as f64);
+                        bb[5] = bb[5].max(top(p));
+                    }
+                }
+            }
+            let reg = &sc.regions[ri];
+            let ring = |r: &[Pt]| -> V { json!(r.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>()) };
+            rooms.push(json!({
+                "id": rid,
+                "floor_tris": floor,
+                "ceiling_tris": ceil,
+                "outline": {"outer": ring(&reg.outer), "holes": reg.holes.iter().map(|h| ring(h)).collect::<Vec<_>>()},
+                "area_m2": sc.room_area2[ri] as f64 / 2e6,
+            }));
+        }
+        bb[2] = bb[2].min(z);
+        let walls: Vec<V> = sc
+            .walls_json
+            .iter()
+            .map(|w| {
+                let a = [w["a"][0].as_i64().unwrap_or(0), w["a"][1].as_i64().unwrap_or(0)];
+                let b = [w["b"][0].as_i64().unwrap_or(0), w["b"][1].as_i64().unwrap_or(0)];
+                let (l, r) = (w["rooms"][0].as_str().unwrap_or(""), w["rooms"][1].as_str().unwrap_or(""));
+                let kind = if l == "OUT" || r == "OUT" {
+                    "exterior"
+                } else if virt.contains(&(l.to_string(), r.to_string())) {
+                    "virtual"
+                } else {
+                    "interior"
+                };
+                json!({"a": a, "b": b, "z0": z, "z1": [top(a), top(b)], "rooms": w["rooms"], "kind": kind})
+            })
+            .collect();
+        let doors: Vec<V> = sc
+            .doors_json
+            .iter()
+            .map(|d| {
+                json!({"id": d["id"], "a": d["a"], "b": d["b"], "z0": z,
+                       "z1": z + d["height"].as_f64().unwrap_or(0.0), "rooms": d["rooms"]})
+            })
+            .collect();
+        storeys.push(json!({
+            "id": sc.id, "z_mm": sc.z_mm, "height_mm": sc.height_mm, "slope": sc.slope,
+            "rooms": rooms, "walls": walls, "doors": doors,
+        }));
+    }
+
+    // 2LSB slab pieces at each inter-storey plane, from the glued overlay itself
+    let mut slabs = Vec::new();
+    for lvl in 1..ns {
+        let ov = &overlays[lvl];
+        let mut groups: Map<(usize, usize), Vec<usize>> = Map::new();
+        for (fi, f) in ov.faces.iter().enumerate() {
+            let lo = f.lower.map(|ci| compiled[lvl - 1].cell_polys[ci].0).unwrap_or(0);
+            let up = f.upper.map(|ci| compiled[lvl].cell_polys[ci].0).unwrap_or(0);
+            groups.entry((lo, up)).or_default().push(fi);
+        }
+        let name = |k: usize, r: usize| -> String {
+            if r == 0 { "OUT".into() } else { compiled[k].room_ids[r - 1].clone() }
+        };
+        let mut pieces = Vec::new();
+        for ((lo, up), fis) in groups {
+            let faces: Vec<Vec<usize>> = fis.iter().map(|&fi| ov.faces[fi].verts.clone()).collect();
+            let mut area2 = BigRat::zero();
+            let mut tris: Vec<f64> = Vec::new();
+            for &fi in &fis {
+                let f = &ov.faces[fi];
+                area2 = &area2 + &f.area2;
+                for k in 1..f.verts.len().saturating_sub(1) {
+                    for v in [f.verts[0], f.verts[k], f.verts[k + 1]] {
+                        tris.extend(f2(&ov.verts[v]));
+                    }
+                }
+            }
+            let loops = boundary_loops(&ov.verts, &faces)?;
+            let loops_xy: Vec<Vec<[f64; 2]>> =
+                loops.iter().map(|l| l.iter().map(|&v| f2(&ov.verts[v])).collect()).collect();
+            let area = &area2 / &BigRat::from_i128(2);
+            pieces.push(json!({
+                "lower": name(lvl - 1, lo),
+                "upper": name(lvl, up),
+                "area_mm2_rat": area.as_dec_pair(),
+                "area_m2": area.to_f64() / 1e6,
+                "loops": loops_xy,
+                "tris": tris,
+                "faces": fis.len(),
+            }));
+        }
+        slabs.push(json!({"between": [compiled[lvl - 1].id, compiled[lvl].id], "z_mm": compiled[lvl].z_mm, "pieces": pieces}));
+    }
+
+    let room_z = |ri: usize| -> i64 {
+        let mut k = ri;
+        for sc in compiled {
+            if k < sc.room_ids.len() {
+                return sc.z_mm;
+            }
+            k -= sc.room_ids.len();
+        }
+        0
+    };
+    let stairs_v: Vec<V> = stairs
+        .iter()
+        .map(|st| {
+            json!({"id": st.id, "a": [st.entry_a[0], st.entry_a[1], room_z(st.room_a)],
+                   "b": [st.entry_b[0], st.entry_b[1], room_z(st.room_b)],
+                   "length_m": st.length_m, "nosing_source": st.nosing_source})
+        })
+        .collect();
+    let mut eg = serde_json::Map::new();
+    for (c, e) in egress {
+        eg.insert(c.to_string(), egress_polylines(e, compiled));
+    }
+    Ok(json!({
+        "schema": "strata.scene/1",
+        "kind": "building",
+        "units": "mm",
+        "bbox": bb,
+        "storeys": storeys,
+        "slabs": slabs,
+        "stairs": stairs_v,
+        "egress": eg,
     }))
 }
 
@@ -1353,7 +1572,7 @@ pub fn compile(doc: &V) -> Res<V> {
         "with_out": {"beta0": circ_all_b0, "beta1": circ_all_b1},
         "rooms_only": {"beta0": circ_in_b0, "beta1": circ_in_b1},
     });
-    let global_homology = global_complex(&compiled, &slab_results, circulation.clone())?;
+    let (global_homology, overlays) = global_complex(&compiled, &slab_results, circulation.clone())?;
 
     // L0.4 building-wide physical egress (doors + open-plan portals + stairs, optional clearance)
     let clearance_mm = if doc["egress"]["clearance_mm"].is_null() {
@@ -1389,8 +1608,24 @@ pub fn compile(doc: &V) -> Res<V> {
         }
         base += sc.room_ids.len();
     }
-    let mut egress_out = building_egress(&eg_rooms, &eg_portals, &stair_inputs, clearance_mm)?;
+    let opts = egress_options(&doc["egress"], clearance_mm)?;
+    let mut egress_out = building_egress(&eg_rooms, &eg_portals, &stair_inputs, &opts)?;
     egress_out["stairs_without_entries"] = json!(stairs_without_entries);
+    let scene = if doc["scene"] == json!(true) {
+        // both NFPA-style clearances for the viewer: 0 mm and 305 mm (12 in)
+        let mut runs: Vec<(i64, V)> = Vec::new();
+        for c in [0i64, 305] {
+            let e = if c == clearance_mm {
+                egress_out.clone()
+            } else {
+                building_egress(&eg_rooms, &eg_portals, &stair_inputs, &EgressOptions { clearance_mm: c, ..opts })?
+            };
+            runs.push((c, e));
+        }
+        Some(building_scene(&compiled, &overlays, &stair_inputs, &runs)?)
+    } else {
+        None
+    };
 
     let storeys_out: Vec<V> = compiled
         .iter()
@@ -1426,6 +1661,9 @@ pub fn compile(doc: &V) -> Res<V> {
     });
     if let Some(th) = thermal_json {
         out["thermal"] = th;
+    }
+    if let Some(sc) = scene {
+        out["scene"] = sc;
     }
     Ok(out)
 }

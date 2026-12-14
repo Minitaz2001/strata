@@ -1,3 +1,5 @@
+> Historical L0.2 notes from the earlier prism studio (its files are not in this repository). The current studio is [`studio/Strata-Studio.html`](../studio/Strata-Studio.html); see the README and [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
 # Strata L0.2 / section studio
 
 [Launch the offline 3D studio](Studio.html) · [Rust kernel](src/prism.rs) · [Measurements](reconstruction.csv) · [Changed footprints](drift.csv)

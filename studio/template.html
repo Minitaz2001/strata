@@ -1,0 +1,946 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata Studio</title>
+<meta name="description" content="Offline studio for the Strata exact cellular building kernel: homology, 2LSB slabs, clearance egress, thermal and the strata.diff/1 issue gate, all computed live by the embedded WASM kernel.">
+<style>
+:root {
+  --bg: #0c1015; --bg2: #10161d; --panel: #121920; --panel2: #17202a; --line: #243040; --line2: #2f3d4f;
+  --text: #dbe3ea; --muted: #8796a6; --faint: #5d6b7a; --accent: #7cc4ff; --ok: #4fd1a5; --bad: #ff6b6b; --warn: #f2b84b;
+  --e0: #7cc4ff; --e305: #ff9f5a; --mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --sans: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); }
+body { display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; }
+.top { display: flex; align-items: center; gap: 18px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #111821, #0e141b); min-height: 56px; }
+.brand { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.brand b { font-size: 15px; letter-spacing: .02em; }
+.brand .tag { color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+.mark { width: 18px; height: 18px; border: 1.5px solid var(--accent); position: relative; top: 3px; display: inline-block; }
+.mark::after { content: ""; position: absolute; inset: 3px 3px 3px 7px; border-left: 1.5px solid var(--accent); border-top: 1.5px solid var(--accent); }
+.presets { display: flex; gap: 6px; flex: 1; overflow-x: auto; scrollbar-width: none; }
+.preset { border: 1px solid var(--line); background: var(--panel); padding: 5px 11px 6px; border-radius: 7px; cursor: pointer; text-align: left; min-width: 128px; }
+.preset:hover { border-color: var(--line2); background: var(--panel2); }
+.preset.on { border-color: var(--accent); background: #13283a; }
+.preset .t { display: block; font-weight: 600; font-size: 12.5px; }
+.preset .s { display: block; color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.kstat { color: var(--muted); font: 11px/1.4 var(--mono); text-align: right; white-space: nowrap; }
+.kstat b { color: var(--ok); font-weight: 500; }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
+.viewport { position: relative; min-width: 0; background: radial-gradient(1200px 700px at 40% 30%, #121b25 0%, var(--bg) 70%); }
+canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+canvas.drag { cursor: grabbing; }
+.vp-top { position: absolute; left: 14px; top: 12px; right: 14px; display: flex; justify-content: space-between; gap: 10px; pointer-events: none; }
+.seg { display: inline-flex; background: rgba(16, 22, 29, .86); border: 1px solid var(--line); border-radius: 9px; padding: 3px; pointer-events: auto; backdrop-filter: blur(6px); flex-wrap: wrap; }
+.seg button { border: 0; background: transparent; padding: 5px 11px; border-radius: 6px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.seg button:hover { color: var(--text); }
+.seg button.on { background: #1d3246; color: #e8f4ff; }
+.seg button kbd { font: 10px var(--mono); color: var(--faint); margin-left: 5px; }
+.vp-bottom { position: absolute; left: 14px; right: 14px; bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; pointer-events: none; }
+.ctrl, .legend { pointer-events: auto; background: rgba(16, 22, 29, .86); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; backdrop-filter: blur(6px); }
+.ctrl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ctrl label { color: var(--muted); display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.ctrl input[type=range] { width: 130px; accent-color: var(--accent); }
+.ctrl .btns { display: flex; gap: 4px; }
+.ctrl .btns button, .chip-btn { border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 3px 9px; cursor: pointer; font-size: 12px; }
+.ctrl .btns button:hover, .chip-btn:hover { border-color: var(--line2); }
+.chip-btn.on { border-color: var(--accent); color: #e8f4ff; background: #1d3246; }
+.legend { font-size: 11.5px; color: var(--muted); max-width: 46%; }
+.legend .row { display: flex; align-items: center; gap: 7px; margin: 2px 0; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex: none; }
+.sw.line { height: 3px; border-radius: 2px; width: 18px; }
+.ramp { height: 8px; width: 150px; border-radius: 4px; background: linear-gradient(90deg, #3b6fb6, #8fb7d9, #e8e1cf, #e8a07a, #d0533a); }
+.hint { position: absolute; right: 16px; top: 56px; color: var(--faint); font-size: 11px; pointer-events: none; }
+.err { position: absolute; left: 50%; top: 58px; transform: translateX(-50%); background: #3a1418; border: 1px solid #7a2a33; color: #ffd6d9; padding: 8px 12px; border-radius: 8px; font: 12px var(--mono); max-width: 70%; }
+.hidden { display: none !important; }
+.inspector { border-left: 1px solid var(--line); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
+.strip { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+.strip > div { background: var(--panel); padding: 8px 12px; }
+.strip .k { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; }
+.strip .v { font: 500 14px var(--mono); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip .gate { grid-column: span 2; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pill { font: 600 12px var(--mono); padding: 3px 10px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+.pill.ok { color: var(--ok); border-color: #2c6b58; background: #0f2a23; }
+.pill.bad { color: var(--bad); border-color: #7a2a33; background: #2a1215; }
+.pill.na { color: var(--muted); border-color: var(--line2); background: var(--panel2); }
+#panel { overflow-y: auto; padding: 14px 14px 40px; flex: 1; }
+h3 { margin: 18px 0 8px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; font-weight: 600; }
+h3:first-child { margin-top: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; margin-bottom: 10px; }
+.card .ttl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card .ttl b { font-size: 12.5px; }
+.card .ttl code { color: var(--muted); }
+.card p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+code, .mono { font-family: var(--mono); font-size: 12px; }
+.betti { display: flex; gap: 4px; margin-top: 7px; }
+.betti span { flex: 1; text-align: center; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 0 3px; font: 500 15px var(--mono); }
+.betti span.hot { border-color: var(--accent); color: #e8f4ff; background: #15293b; }
+.betti span small { display: block; color: var(--faint); font-size: 9.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { text-align: left; color: var(--faint); font-weight: 500; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+td { padding: 5px 6px; border-bottom: 1px solid #1a2330; vertical-align: top; }
+td.n { font-family: var(--mono); text-align: right; white-space: nowrap; }
+tr.pick { cursor: pointer; }
+tr.pick:hover td { background: #162130; }
+tr.sel td { background: #18304a; }
+.badge { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line2); color: var(--muted); }
+.badge.dense { color: #c9b6ff; border-color: #4d3f7a; }
+.badge.explicit { color: #9fe3c9; border-color: #2c6b58; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; }
+.kv .k { color: var(--muted); }
+.kv .v { font-family: var(--mono); text-align: right; }
+.note { color: var(--muted); font-size: 11.5px; margin: 6px 0 0; }
+.door { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; margin-bottom: 4px; background: var(--panel); cursor: pointer; }
+.door:hover { border-color: var(--line2); }
+.door .id { font: 12px var(--mono); }
+.door .r { color: var(--muted); font-size: 11px; }
+.door.closed { border-color: #7a2a33; background: #1f1114; }
+.door.closed .id { color: var(--bad); text-decoration: line-through; }
+.tgl { width: 30px; height: 17px; border-radius: 999px; background: #2a5a45; position: relative; flex: none; }
+.tgl::after { content: ""; position: absolute; width: 13px; height: 13px; border-radius: 50%; background: #c8f2e1; top: 2px; left: 15px; transition: left .15s; }
+.door.closed .tgl { background: #5a2a30; }
+.door.closed .tgl::after { left: 2px; background: #ffc9ce; }
+.gatecard { border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; border: 1px solid; }
+.gatecard.ok { border-color: #2c6b58; background: linear-gradient(180deg, #0f2a23, #0e1f1b); }
+.gatecard.bad { border-color: #7a2a33; background: linear-gradient(180deg, #2a1215, #1d0f12); }
+.gatecard.na { border-color: var(--line2); background: var(--panel); }
+.gatecard .big { font: 700 20px var(--mono); letter-spacing: .02em; }
+.gatecard.ok .big { color: var(--ok); }
+.gatecard.bad .big { color: var(--bad); }
+.gatecard .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.btnrow { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+textarea { width: 100%; min-height: 220px; background: #0b1016; color: #cfe0ee; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 11.5px/1.45 var(--mono); resize: vertical; }
+details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 6px 0; }
+.legendline { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }
+@media (max-width: 900px) {
+  body { overflow: auto; }
+  main { display: flex; flex-direction: column; }
+  .viewport { height: 62vh; min-height: 380px; }
+  .inspector { border-left: 0; border-top: 1px solid var(--line); }
+  .top { flex-wrap: wrap; padding: 10px 16px; }
+  .kstat { text-align: left; }
+  .vp-bottom { flex-direction: column; align-items: stretch; }
+  .legend { max-width: 100%; }
+  .hint { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark"></span><b>Strata Studio</b><span class="tag">L0.5 &middot; exact kernel in WASM &middot; offline</span></div>
+  <nav id="presets" class="presets" aria-label="Presets"></nav>
+  <div id="kstat" class="kstat"></div>
+</header>
+<main>
+  <section class="viewport" aria-label="3D viewport">
+    <canvas id="cv"></canvas>
+    <div class="vp-top"><div id="modes" class="seg" role="tablist"></div></div>
+    <div id="err" class="err hidden"></div>
+    <div class="hint">drag to orbit &middot; shift-drag to pan &middot; wheel to zoom &middot; click a room</div>
+    <div class="vp-bottom">
+      <div class="ctrl">
+        <label>Explode storeys <input id="explode" type="range" min="0" max="100" value="45"></label>
+        <label><input id="roof" type="checkbox"> Roof</label>
+        <div class="btns"><button data-view="axon">Axon</button><button data-view="iso">Iso</button><button data-view="plan">Plan</button><button data-view="fit">Fit</button></div>
+      </div>
+      <div id="legend" class="legend"></div>
+    </div>
+  </section>
+  <aside class="inspector" aria-label="Inspector">
+    <div id="strip" class="strip"></div>
+    <div id="panel"></div>
+  </aside>
+</main>
+<pre id="selftest" hidden></pre>
+<script type="application/json" id="strata-meta">__STRATA_META__</script>
+<script type="application/json" id="strata-fixtures">__STRATA_FIXTURES__</script>
+<script type="application/octet-stream" id="strata-wasm">__STRATA_WASM_B64__</script>
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const enc = new TextEncoder(), dec = new TextDecoder();
+const META = JSON.parse($("#strata-meta").textContent);
+const FIX = JSON.parse($("#strata-fixtures").textContent);
+const PRESETS = [
+  { key: "courtyard_tower", t: "Courtyard Tower", s: "3 storeys · β=[1,0,0,0]", beta: [1, 0, 0, 0] },
+  { key: "atrium_ring", t: "Atrium Ring", s: "enclosed void · β₂=1", beta: [1, 0, 1, 0] },
+  { key: "three_storey_ring", t: "3-Storey Ring", s: "global loop · β₁=1", beta: [1, 1, 0, 0] },
+  { key: "studio", t: "Split Studio", s: "prism/1 · diagonal wall", beta: [1, 0, 0, 0] },
+  { key: "duplex", t: "Pilot Duplex", s: "20 rooms · 2 apartments", beta: [1, 0, 0, 0] },
+];
+const MODES = [["topology", "Topology & Homology"], ["slabs", "2LSB Slabs"], ["egress", "Egress 0 vs 305 mm"], ["thermal", "Thermal"], ["diff", "Live Diff & Issue Gate"]];
+const TINT = ["#4fb3a9", "#d9a55b", "#a48be0", "#7fb069", "#e07a8b", "#6fa8dc"];
+const COMP = ["#4fb3a9", "#e07a8b", "#d9a55b", "#a48be0", "#7fb069", "#6fa8dc"];
+
+// ------------------------------------------------------------------ kernel
+let K = null;
+async function boot() {
+  const b64 = $("#strata-wasm").textContent.trim();
+  const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const { instance } = await WebAssembly.instantiate(bin, {});
+  K = instance.exports;
+}
+function evaluate(doc) {
+  const b = enc.encode(JSON.stringify(doc));
+  if (b.length > 1048576) return { out: { error: "INPUT_TOO_LARGE (1 MiB WASM input buffer)" }, ms: 0 };
+  const p = K.input(); // may grow memory: take the pointer before touching memory.buffer
+  new Uint8Array(K.memory.buffer, p, b.length).set(b);
+  const t0 = performance.now();
+  const n = K.evaluate(b.length, 0);
+  const ms = performance.now() - t0;
+  const o = K.output();
+  return { out: JSON.parse(dec.decode(new Uint8Array(K.memory.buffer, o, n))), ms };
+}
+
+// ------------------------------------------------------------------ state
+const S = {
+  key: null, kind: null, base: null, edited: null, closed: new Set(), mode: "topology", clear: "0",
+  explode: 0.45, roof: false, yaw: -0.65, elev: 0.6, zoom: 1, panX: 0, panY: 0, sel: null, hover: null,
+  baseOut: null, out: null, ms: 0, diff: null, diffMs: 0, err: null, cache: null,
+};
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const kindOf = (d) => (d.schema === "building/1" ? "building" : d.schema === "prism/1" ? "prism" : "boxes");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const f2 = (x, d = 2) => (x == null || !isFinite(x) ? "—" : Number(x).toFixed(d));
+
+function doorsOf(doc) {
+  if (doc.schema === "building/1") return doc.storeys.flatMap((s) => (s.doors || []).map((d) => ({ id: d.id, rooms: d.rooms, storey: s.id })));
+  return (doc.doors || []).map((d) => ({ id: d.id, rooms: d.rooms, storey: null }));
+}
+function withClosed(doc, closed) {
+  const d = clone(doc);
+  if (d.schema === "building/1") d.storeys.forEach((s) => { if (s.doors) s.doors = s.doors.filter((x) => !closed.has(x.id)); });
+  else if (d.doors) d.doors = d.doors.filter((x) => !closed.has(x.id));
+  return d;
+}
+function compact(out, kind) {
+  if (kind === "building") return { storeys: out.storeys.map((s) => ({ id: s.id, walls: s.walls, rooms: s.rooms, doors: s.doors })), building_hops: out.building_hops };
+  if (kind === "prism") return { walls: out.walls, rooms: out.rooms, doors: out.doors };
+  return null;
+}
+
+function loadPreset(key) {
+  S.key = key; S.base = clone(FIX[key]); S.edited = clone(S.base); S.closed = new Set(); S.sel = null; S.hover = null;
+  S.kind = kindOf(S.base);
+  S.baseOut = evaluate(S.base).out;
+  S.out = null;
+  recompute();
+  fitView("axon");
+  renderChrome();
+}
+function recompute() {
+  const doc = withClosed(S.edited, S.closed);
+  doc.scene = true;
+  const r = evaluate(doc);
+  if (r.out.error) S.err = r.out.error;
+  else { S.err = null; S.out = r.out; S.ms = r.ms; S.cache = null; }
+  S.diff = null;
+  if (!S.err && S.kind !== "boxes" && S.baseOut && !S.baseOut.error) {
+    const d = evaluate({ schema: "diff/1", rev_a: compact(S.baseOut, S.kind), rev_b: compact(S.out, S.kind) });
+    S.diff = d.out; S.diffMs = d.ms;
+  }
+  renderAll();
+}
+
+// ------------------------------------------------------------------ derived geometry
+function derived() {
+  if (S.cache) return S.cache;
+  const sc = S.out.scene, c = { cent: {}, storeyOf: {}, zIndex: {}, comps: {} };
+  if (sc.kind !== "boxes") {
+    sc.storeys.forEach((st, k) => {
+      c.zIndex[st.z_mm] = k;
+      for (const r of st.rooms) {
+        let A = 0, X = 0, Y = 0;
+        const t = r.floor_tris;
+        for (let i = 0; i < t.length; i += 6) {
+          const a = ((t[i + 2] - t[i]) * (t[i + 5] - t[i + 1]) - (t[i + 4] - t[i]) * (t[i + 3] - t[i + 1])) / 2;
+          A += a; X += a * (t[i] + t[i + 2] + t[i + 4]) / 3; Y += a * (t[i + 1] + t[i + 3] + t[i + 5]) / 3;
+        }
+        let cx = X / A, cy = Y / A;
+        // an annulus's area centroid falls in its courtyard: fall back to the largest triangle's centroid
+        const inside = (x, y) => inRing(x, y, r.outline.outer) && !r.outline.holes.some((h) => inRing(x, y, h));
+        if (!inside(cx, cy)) {
+          let best = -1;
+          for (let i = 0; i < t.length; i += 6) {
+            const a = ((t[i + 2] - t[i]) * (t[i + 5] - t[i + 1]) - (t[i + 4] - t[i]) * (t[i + 3] - t[i + 1])) / 2;
+            if (a > best) { best = a; cx = (t[i] + t[i + 2] + t[i + 4]) / 3; cy = (t[i + 1] + t[i + 3] + t[i + 5]) / 3; }
+          }
+        }
+        c.cent[r.id] = [cx, cy, st.z_mm];
+        c.storeyOf[r.id] = k;
+      }
+    });
+  } else {
+    for (const r of sc.rooms) {
+      let V = 0, X = 0, Y = 0, Z = 0;
+      for (const b of r.boxes) { const v = (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]); V += v; X += v * (b[0] + b[3]) / 2; Y += v * (b[1] + b[4]) / 2; Z += v * b[2]; }
+      c.cent[r.id] = [X / V, Y / V, Z / V];
+    }
+  }
+  // circulation components over rooms only (doors + open plan + stairs)
+  const parent = {};
+  const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  Object.keys(c.cent).forEach((id) => (parent[id] = id));
+  for (const [a, b] of circEdges()) if (a !== "OUT" && b !== "OUT" && parent[a] && parent[b]) parent[find(a)] = find(b);
+  const roots = [...new Set(Object.keys(parent).map(find))].sort();
+  Object.keys(parent).forEach((id) => (c.comps[id] = roots.indexOf(find(id))));
+  return (S.cache = c);
+}
+function inRing(x, y, ring) {
+  let odd = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) odd = !odd;
+  }
+  return odd;
+}
+function circEdges() {
+  const d = withClosed(S.edited, S.closed), e = [];
+  if (d.schema === "building/1") {
+    for (const s of d.storeys) { for (const x of s.doors || []) e.push([x.rooms[0], x.rooms[1], "door", x.id]); for (const v of s.virtual || []) e.push([v[0], v[1], "virtual"]); }
+    for (const st of d.stairs || []) e.push([st.rooms[0], st.rooms[1], "stair", st.id]);
+  } else {
+    for (const x of d.doors || []) e.push([x.rooms[0], x.rooms[1], "door", x.id]);
+    for (const v of d.virtual || []) e.push([v[0], v[1], "virtual"]);
+  }
+  return e;
+}
+function doorGeom(doc) {
+  // plan endpoints of every door in the BASE doc (to draw closed doors too)
+  const out = {};
+  if (doc.schema === "building/1") {
+    for (const s of doc.storeys) for (const d of s.doors || []) out[d.id] = { a: doc.vertices[d.a], b: doc.vertices[d.b], z0: s.z_mm, z1: s.z_mm + d.height, storey: s.id };
+  } else if (doc.schema === "prism/1") {
+    for (const d of doc.doors || []) out[d.id] = { a: doc.vertices[d.a], b: doc.vertices[d.b], z0: 0, z1: d.height, storey: "L1" };
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ camera
+const cv = $("#cv");
+const ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  const r = cv.getBoundingClientRect();
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(1, r.width); H = Math.max(1, r.height);
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  draw();
+}
+function explodeMM() {
+  if (!S.out || S.out.scene.kind !== "building") return 0;
+  const hs = S.out.scene.storeys.map((s) => s.height_mm);
+  return S.explode * Math.max(...hs) * 1.25;
+}
+function bounds() {
+  const b = S.out.scene.bbox.slice();
+  if (S.out.scene.kind === "building") b[5] += explodeMM() * (S.out.scene.storeys.length - 1);
+  return b;
+}
+let CAM = { cx: 0, cy: 0, cz: 0, s: 1 };
+function fitView(kind) {
+  if (!S.out) return;
+  if (kind === "axon") { S.yaw = -0.65; S.elev = 0.6; }
+  if (kind === "iso") { S.yaw = -Math.PI / 4; S.elev = Math.atan(1 / Math.SQRT2); }
+  if (kind === "plan") { S.yaw = 0; S.elev = Math.PI / 2 - 1e-4; }
+  S.zoom = 1; S.panX = 0; S.panY = 0;
+  draw();
+}
+function setCam() {
+  const b = bounds();
+  CAM.cx = (b[0] + b[3]) / 2; CAM.cy = (b[1] + b[4]) / 2; CAM.cz = (b[2] + b[5]) / 2;
+  // fit the projected bounding box
+  const cy = Math.cos(S.yaw), sy = Math.sin(S.yaw), se = Math.sin(S.elev), ce = Math.cos(S.elev);
+  let x0 = 1e18, x1 = -1e18, y0 = 1e18, y1 = -1e18;
+  for (const x of [b[0], b[3]]) for (const y of [b[1], b[4]]) for (const z of [b[2], b[5]]) {
+    const X = x - CAM.cx, Y = y - CAM.cy, Z = z - CAM.cz;
+    const xr = X * cy - Y * sy, yr = X * sy + Y * cy;
+    const px = xr, py = yr * se + Z * ce;
+    x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+  }
+  CAM.s = Math.min((W * 0.8) / Math.max(1, x1 - x0), (H * 0.74) / Math.max(1, y1 - y0)) * S.zoom;
+  CAM.ox = -(x0 + x1) / 2; CAM.oy = -(y0 + y1) / 2;
+}
+function P(x, y, z) {
+  const cy = Math.cos(S.yaw), sy = Math.sin(S.yaw), se = Math.sin(S.elev), ce = Math.cos(S.elev);
+  const X = x - CAM.cx, Y = y - CAM.cy, Z = z - CAM.cz;
+  const xr = X * cy - Y * sy, yr = X * sy + Y * cy;
+  return [W / 2 + (xr + CAM.ox) * CAM.s + S.panX, H / 2 + 14 - (yr * se + Z * ce + CAM.oy) * CAM.s + S.panY, yr * ce - Z * se];
+}
+
+// ------------------------------------------------------------------ drawing helpers
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function ramp(t) {
+  const stops = [[59, 111, 182], [143, 183, 217], [232, 225, 207], [232, 160, 122], [208, 83, 58]];
+  t = Math.max(0, Math.min(1, t)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(t)), f = t - i;
+  const c = stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * f));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+function ringsPath(rings, zf) {
+  const p = new Path2D();
+  for (const ring of rings) {
+    ring.forEach((q, i) => { const s = P(q[0], q[1], typeof zf === "function" ? zf(q[0], q[1]) : zf); i ? p.lineTo(s[0], s[1]) : p.moveTo(s[0], s[1]); });
+    p.closePath();
+  }
+  return p;
+}
+function polyPath(pts) {
+  const p = new Path2D();
+  pts.forEach((q, i) => { const s = P(q[0], q[1], q[2]); i ? p.lineTo(s[0], s[1]) : p.moveTo(s[0], s[1]); });
+  p.closePath();
+  return p;
+}
+function depthOf(pts) { let d = 0; for (const q of pts) d += P(q[0], q[1], q[2])[2]; return d / pts.length; }
+function line3(a, b, color, w, dash) {
+  const p = P(...a), q = P(...b);
+  ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]);
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []); ctx.stroke(); ctx.setLineDash([]);
+}
+function dot3(a, r, fill, stroke) {
+  const p = P(...a);
+  ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+  ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); }
+}
+function label3(a, text, color, bg) {
+  const p = P(...a);
+  ctx.font = "11px " + getComputedStyle(document.body).getPropertyValue("--mono");
+  const w = ctx.measureText(text).width + 8;
+  ctx.fillStyle = bg || "rgba(12,16,21,.82)";
+  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(p[0] - w / 2, p[1] - 9, w, 17, 4) : ctx.rect(p[0] - w / 2, p[1] - 9, w, 17); ctx.fill();
+  ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(text, p[0], p[1]);
+}
+
+// ------------------------------------------------------------------ scene painters
+let PICK = [];
+function roomFill(id, k) {
+  const m = S.mode, c = derived();
+  if (m === "thermal") {
+    const t = roomTemp(id);
+    if (t == null) return "rgba(120,130,140,.25)";
+    const [lo, hi] = tempRange();
+    return ramp((t - lo) / Math.max(1e-9, hi - lo));
+  }
+  if (m === "diff") {
+    const lost = (S.diff && S.diff.regressions || []).some((r) => r.room === id && r.code === "LOST_EXTERIOR");
+    const hop = (S.diff && S.diff.regressions || []).some((r) => r.room === id && r.code === "HOP_INCREASE");
+    return lost ? "rgba(255,107,107,.55)" : hop ? "rgba(242,184,75,.40)" : "rgba(120,140,160,.20)";
+  }
+  if (m === "slabs") return "rgba(120,140,160,.12)";
+  if (m === "egress") return S.sel === id ? "rgba(124,196,255,.35)" : "rgba(120,140,160,.18)";
+  if (S.kind === "building") return rgba(TINT[k % TINT.length], S.sel === id ? 0.62 : 0.38);
+  return rgba(COMP[(c.comps[id] || 0) % COMP.length], S.sel === id ? 0.62 : 0.38);
+}
+function roomTemp(id) {
+  const o = S.out;
+  if (o.thermal) { const r = o.thermal.rooms.find((x) => x.id === id); return r ? r.temp : null; }
+  const r = (o.rooms || []).find((x) => x.id === id);
+  return r && r.temp != null ? r.temp : null;
+}
+function tempRange() {
+  const o = S.out, ts = (o.thermal ? o.thermal.rooms : o.rooms || []).map((r) => r.temp).filter((t) => t != null);
+  const lo = Math.min(...ts), hi = Math.max(...ts);
+  return [lo, hi > lo ? hi : lo + 1];
+}
+function slabColor(p) {
+  if (p.upper === "OUT") return "#e9c46a";
+  if (p.lower === "OUT") return "#e76f51";
+  let h = 0;
+  for (const ch of p.lower + "|" + p.upper) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360},55%,62%)`;
+}
+
+function drawBuilding() {
+  const sc = S.out.scene, E = explodeMM(), m = S.mode, nS = sc.storeys.length;
+  const dg = doorGeom(S.edited);
+  sc.storeys.forEach((st, k) => {
+    const dz = k * E, z0 = st.z_mm + dz;
+    // floors (exact outlines: courtyards stay open)
+    const fl = st.rooms.map((r) => ({ r, d: depthOf(r.outline.outer.map((q) => [q[0], q[1], z0])) })).sort((a, b) => b.d - a.d);
+    const upperFaded = m === "slabs" && k > 0;
+    for (const { r } of fl) {
+      const path = ringsPath([r.outline.outer, ...r.outline.holes], z0);
+      ctx.fillStyle = upperFaded ? "rgba(120,140,160,.06)" : roomFill(r.id, k);
+      ctx.fill(path, "evenodd");
+      ctx.strokeStyle = S.sel === r.id ? "#e8f4ff" : "rgba(210,225,240,.35)"; ctx.lineWidth = S.sel === r.id ? 1.6 : 0.8; ctx.stroke(path);
+      PICK.push({ id: r.id, path, k });
+    }
+    // walls, back to front
+    const top = (x, y) => st.z_mm + st.height_mm + (st.slope[0] * x + st.slope[1] * y) / 1000 + dz;
+    const quads = st.walls.map((w) => {
+      const pts = [[w.a[0], w.a[1], z0], [w.b[0], w.b[1], z0], [w.b[0], w.b[1], w.z1[1] + dz], [w.a[0], w.a[1], w.z1[0] + dz]];
+      return { w, pts, d: depthOf(pts) };
+    }).sort((a, b) => b.d - a.d);
+    const wallA = m === "slabs" ? 0.35 : 1;
+    for (const { w, pts } of quads) {
+      if (w.kind === "virtual") {
+        line3(pts[0], pts[1], rgba("#9fd0ff", 0.55 * wallA), 1.2, [5, 4]);
+        line3(pts[3], pts[2], rgba("#9fd0ff", 0.35 * wallA), 1, [5, 4]);
+        continue;
+      }
+      const ext = w.kind === "exterior";
+      const p = polyPath(pts);
+      ctx.fillStyle = `rgba(190,210,230,${(ext ? 0.085 : 0.05) * wallA})`; ctx.fill(p);
+      ctx.strokeStyle = `rgba(200,220,240,${(ext ? 0.42 : 0.24) * wallA})`; ctx.lineWidth = 0.8; ctx.stroke(p);
+    }
+    // doors (open from the scene; closed ones from the source document)
+    for (const d of st.doors) {
+      const p = polyPath([[d.a[0], d.a[1], d.z0 + dz], [d.b[0], d.b[1], d.z0 + dz], [d.b[0], d.b[1], d.z1 + dz], [d.a[0], d.a[1], d.z1 + dz]]);
+      const exit = d.rooms.includes("OUT");
+      ctx.fillStyle = exit ? "rgba(79,209,165,.55)" : "rgba(124,196,255,.38)"; ctx.fill(p);
+      ctx.strokeStyle = exit ? "#4fd1a5" : "#7cc4ff"; ctx.lineWidth = 1; ctx.stroke(p);
+    }
+    for (const id of S.closed) {
+      const g = dg[id];
+      if (!g || g.storey !== st.id) continue;
+      const a0 = [g.a[0], g.a[1], g.z0 + dz], b0 = [g.b[0], g.b[1], g.z0 + dz], b1 = [g.b[0], g.b[1], g.z1 + dz], a1 = [g.a[0], g.a[1], g.z1 + dz];
+      const p = polyPath([a0, b0, b1, a1]);
+      ctx.fillStyle = "rgba(255,107,107,.30)"; ctx.fill(p); ctx.strokeStyle = "#ff6b6b"; ctx.lineWidth = 1.4; ctx.stroke(p);
+      line3(a0, b1, "#ff6b6b", 1.4); line3(b0, a1, "#ff6b6b", 1.4);
+    }
+    // roof
+    if (S.roof && k === nS - 1) {
+      for (const r of st.rooms) {
+        const path = ringsPath([r.outline.outer, ...r.outline.holes], top);
+        ctx.fillStyle = "rgba(170,190,210,.16)"; ctx.fill(path, "evenodd");
+        ctx.strokeStyle = "rgba(200,220,240,.4)"; ctx.lineWidth = 0.8; ctx.stroke(path);
+      }
+    }
+    // 2LSB slab overlay floating between storey k and k+1
+    if (m === "slabs" && k < nS - 1) {
+      const sl = sc.slabs[k], zs = sc.storeys[k + 1].z_mm + (k + 0.5) * E;
+      sl.pieces.forEach((p, i) => {
+        const path = ringsPath(p.loops, zs);
+        const hot = S.hover === `${k}:${i}`;
+        ctx.fillStyle = rgba(hslHex(slabColor(p)), hot ? 0.82 : 0.5); ctx.fill(path, "evenodd");
+        ctx.strokeStyle = hot ? "#ffffff" : "rgba(255,255,255,.55)"; ctx.lineWidth = hot ? 2 : 1; ctx.stroke(path);
+      });
+    }
+  });
+}
+function hslHex(c) {
+  if (c[0] === "#") return c;
+  const m = c.match(/hsl\((\d+),(\d+)%,(\d+)%\)/);
+  const h = +m[1] / 360, s = +m[2] / 100, l = +m[3] / 100;
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+  const f = (t) => { t = (t + 1) % 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
+  return "#" + [f(h + 1 / 3), f(h), f(h - 1 / 3)].map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+}
+function drawBoxes() {
+  const sc = S.out.scene, faces = [];
+  for (const r of sc.rooms) {
+    for (const b of r.boxes) {
+      const [x0, y0, z0, x1, y1, z1] = b;
+      const F = [
+        [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+        [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+        [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+        [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]],
+        [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]],
+        [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+      ];
+      F.forEach((pts, i) => faces.push({ id: r.id, pts, d: depthOf(pts), floor: i === 0, top: i === 1 }));
+    }
+  }
+  faces.sort((a, b) => b.d - a.d);
+  for (const f of faces) {
+    const p = polyPath(f.pts);
+    if (f.floor) { ctx.fillStyle = roomFill(f.id, 0); ctx.fill(p); PICK.push({ id: f.id, path: p, k: 0 }); }
+    else if (f.top) { if (S.roof) { ctx.fillStyle = "rgba(170,190,210,.10)"; ctx.fill(p); } }
+    else { ctx.fillStyle = "rgba(190,210,230,.04)"; ctx.fill(p); }
+    ctx.strokeStyle = S.sel === f.id ? "rgba(232,244,255,.9)" : "rgba(200,220,240,.22)"; ctx.lineWidth = 0.7; ctx.stroke(p);
+  }
+  for (const d of sc.doors) {
+    const p = polyPath([[d.a[0], d.a[1], d.z0], [d.b[0], d.b[1], d.z0], [d.b[0], d.b[1], d.z1], [d.a[0], d.a[1], d.z1]]);
+    const exit = d.rooms.includes("OUT");
+    ctx.fillStyle = exit ? "rgba(79,209,165,.55)" : "rgba(124,196,255,.38)"; ctx.fill(p);
+    ctx.strokeStyle = exit ? "#4fd1a5" : "#7cc4ff"; ctx.lineWidth = 1; ctx.stroke(p);
+  }
+}
+function lift(p, extra) {
+  const k = derived().zIndex[p[2]] || 0;
+  return [p[0], p[1], p[2] + k * explodeMM() + extra];
+}
+function drawEgress() {
+  const eg = S.out.scene.egress[S.clear];
+  if (!eg) return;
+  const col = S.clear === "0" ? "#7cc4ff" : "#ff9f5a";
+  const worst = eg.rooms.reduce((a, r) => (r.travel_m != null && (!a || r.travel_m > a.travel_m) ? r : a), null);
+  for (const pass of [0, 1]) {
+    for (const r of eg.rooms) {
+      const hot = r.room === S.sel || (!S.sel && worst && r.room === worst.room);
+      if ((pass === 1) !== hot || r.polyline.length < 2) continue;
+      const pts = r.polyline.map((p) => lift(p, 90));
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const stair = r.polyline[i][2] !== r.polyline[i + 1][2];
+        line3(pts[i], pts[i + 1], hot ? col : rgba(col, 0.32), hot ? 3.2 : 1.3, stair ? [6, 4] : null);
+      }
+      dot3(pts[0], hot ? 5 : 3, hot ? "#0c1015" : rgba(col, 0.5), hot ? col : null);
+      if (hot) { dot3(pts[pts.length - 1], 5, "#4fd1a5", "#0c1015"); label3([pts[0][0], pts[0][1], pts[0][2] + 900], `${r.room} · ${f2(r.travel_m)} m`, "#e8f4ff"); }
+    }
+  }
+}
+function drawGraph() {
+  const c = derived(), E = explodeMM(), dg = doorGeom(S.base);
+  const node = (id) => { const p = c.cent[id]; if (!p) return null; const k = c.storeyOf[id] || 0; return [p[0], p[1], p[2] + k * E + 1500]; };
+  for (const [a, b, kind, id] of circEdges()) {
+    if (a === "OUT" || b === "OUT") {
+      const r = a === "OUT" ? b : a, n = node(r), g = dg[id];
+      if (!n || !g) continue;
+      const k = c.storeyOf[r] || 0, m = [(g.a[0] + g.b[0]) / 2, (g.a[1] + g.b[1]) / 2, g.z0 + k * E + 1500];
+      line3(n, m, "rgba(79,209,165,.85)", 1.6); dot3(m, 3.5, "#4fd1a5");
+      continue;
+    }
+    const na = node(a), nb = node(b);
+    if (!na || !nb) continue;
+    line3(na, nb, kind === "stair" ? "rgba(242,184,75,.9)" : kind === "virtual" ? "rgba(159,208,255,.85)" : "rgba(232,244,255,.75)", kind === "stair" ? 2 : 1.6, kind === "virtual" ? [5, 4] : null);
+  }
+  for (const id of Object.keys(c.cent)) { const n = node(id); dot3(n, S.sel === id ? 6 : 4.5, "#0c1015", S.sel === id ? "#ffffff" : "#e8f4ff"); }
+}
+function drawLabels() {
+  const c = derived(), E = explodeMM();
+  if (S.mode === "thermal") {
+    for (const id of Object.keys(c.cent)) {
+      const t = roomTemp(id), p = c.cent[id], k = c.storeyOf[id] || 0;
+      if (t != null) label3([p[0], p[1], p[2] + k * E + 200], `${f2(t, 1)}°`, "#e8f4ff");
+    }
+  }
+  if (S.out.scene.kind === "building") {
+    const b = S.out.scene.bbox;
+    S.out.scene.storeys.forEach((st, k) => label3([b[0] - 1200, b[1] - 1200, st.z_mm + k * E], `${st.id} +${f2(st.z_mm / 1000)}`, TINT[k % TINT.length], "rgba(12,16,21,.9)"));
+  }
+}
+function drawGround() {
+  const b = S.out.scene.bbox, step = 1000, pad = 2000;
+  const x0 = Math.floor((b[0] - pad) / step) * step, x1 = Math.ceil((b[3] + pad) / step) * step;
+  const y0 = Math.floor((b[1] - pad) / step) * step, y1 = Math.ceil((b[4] + pad) / step) * step;
+  for (let x = x0; x <= x1; x += step) line3([x, y0, b[2]], [x, y1, b[2]], x % 5000 === 0 ? "rgba(120,140,160,.13)" : "rgba(120,140,160,.05)", 1);
+  for (let y = y0; y <= y1; y += step) line3([x0, y, b[2]], [x1, y, b[2]], y % 5000 === 0 ? "rgba(120,140,160,.13)" : "rgba(120,140,160,.05)", 1);
+}
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  PICK = [];
+  if (!S.out || !S.out.scene) return;
+  setCam();
+  drawGround();
+  const kind = S.out.scene.kind;
+  if (kind === "boxes") drawBoxes(); else drawBuilding();
+  if (S.mode === "egress" && kind === "building") drawEgress();
+  if (S.mode === "topology") drawGraph();
+  drawLabels();
+}
+
+// ------------------------------------------------------------------ inspector
+function betti(b, hot) {
+  const names = ["β₀", "β₁", "β₂", "β₃"];
+  return `<div class="betti">${b.map((v, i) => `<span class="${hot && v && i ? "hot" : ""}">${v}<small>${names[i]}</small></span>`).join("")}</div>`;
+}
+function gateState() {
+  if (S.err) return { cls: "bad", big: "REJECTED", sub: "the kernel refused the edit: " + S.err };
+  if (S.kind === "boxes") return { cls: "na", big: "N/A", sub: "the box backend has no plan wall lines, so strata.diff/1 does not apply" };
+  if (!S.diff || S.diff.error) return { cls: "na", big: "—", sub: S.diff ? S.diff.error : "" };
+  if (S.diff.issue_gate_blocked) return { cls: "bad", big: "BLOCKED: " + S.diff.blocked_codes.join(" / "), sub: `${S.diff.regressions.length} regression(s) vs the preset baseline` };
+  const hop = S.diff.regressions.length;
+  return { cls: "ok", big: "PASS", sub: hop ? `${hop} advisory regression(s) (HOP_INCREASE); no lost exits, no host changes` : "no regressions vs the preset baseline" };
+}
+function homologyOf() {
+  const o = S.out;
+  if (S.kind === "building") return { cc: o.global_homology.closed_complex, comps: o.global_homology.interior_solid_components, circ: o.building_circulation_homology };
+  return { cc: o.homology.closed_complex, comps: o.homology.interior_solid_components, circ: o.homology.circulation_graph };
+}
+function renderStrip() {
+  if (!S.out) return;
+  const h = homologyOf(), g = gateState();
+  let eg = "—";
+  if (S.kind === "building") { const e = S.out.scene.egress[S.clear]; eg = `${f2(e.max_building_travel_m)} m @ ${S.clear} mm`; }
+  $("#strip").innerHTML = `
+    <div><div class="k">${S.kind === "building" ? "Global" : "Closed complex"} β</div><div class="v">[${h.cc.betti.join(", ")}] · χ=${h.cc.euler}</div></div>
+    <div><div class="k">Circulation β₀ rooms / +OUT</div><div class="v">${h.circ.rooms_only.beta0} / ${h.circ.with_out.beta0}</div></div>
+    <div><div class="k">Max egress travel</div><div class="v">${eg}</div></div>
+    <div><div class="k">Kernel</div><div class="v">${f2(S.ms, 0)} ms compile${S.kind !== "boxes" ? ` · ${f2(S.diffMs, 0)} ms diff` : ""}</div></div>
+    <div class="gate"><div><div class="k">strata.diff/1 issue gate</div></div><span class="pill ${g.cls}" title="${esc(g.sub)}">${esc(g.big)}</span></div>`;
+}
+function doorsHTML() {
+  const ds = doorsOf(S.edited);
+  if (!ds.length) return `<p class="note">No doors in this model.</p>`;
+  let html = "", last = undefined;
+  for (const d of ds) {
+    if (d.storey !== last && d.storey) html += `<h3>${esc(d.storey)}</h3>`;
+    last = d.storey;
+    const closed = S.closed.has(d.id);
+    html += `<div class="door ${closed ? "closed" : ""}" data-door="${esc(d.id)}" role="switch" aria-checked="${!closed}" tabindex="0"><div><div class="id">${esc(d.id)}</div><div class="r">${esc(d.rooms[0])} ↔ ${esc(d.rooms[1])}</div></div><span class="tgl"></span></div>`;
+  }
+  return html;
+}
+function renderPanel() {
+  const panel = $("#panel");
+  if (!S.out) { panel.innerHTML = ""; return; }
+  const o = S.out, m = S.mode, h = homologyOf();
+  let html = "";
+  if (m === "topology") {
+    html += `<h3>Three homology spaces</h3>
+      <div class="card"><div class="ttl"><b>closed_complex</b><code>${S.kind === "building" ? "global_homology" : "homology"}</code></div>${betti(h.cc.betti, true)}
+        <p>The glued union of closed room prisms as one CW complex. β₁ counts through-loops (a courtyard open on every storey), β₂ enclosed voids. Exact ℤ d²=0, unit ±1 coefficients, F₂ rank = Fₚ rank: <b class="mono">${h.cc.torsion_free_f2_eq_fp ? "torsion-free ✓" : "TORSION"}</b>.</p></div>
+      <div class="card"><div class="ttl"><b>interior_solid_components</b><code>${h.comps}</code></div><p>Face-connected room solids (rooms meeting along a 2-cell). Distinct from β₀, which also counts rooms touching only along an edge.</p></div>
+      <div class="card"><div class="ttl"><b>circulation_graph</b><code>doors + open plan + stairs</code></div>
+        <div class="kv" style="margin-top:6px"><span class="k">rooms only β₀ / β₁</span><span class="v">${h.circ.rooms_only.beta0} / ${h.circ.rooms_only.beta1}</span><span class="k">with OUT β₀ / β₁</span><span class="v">${h.circ.with_out.beta0} / ${h.circ.with_out.beta1}</span></div>
+        <p>A graph, not a space: closing doors changes it without touching the solid. The viewport draws it as nodes and links.</p></div>`;
+    if (S.kind === "building") {
+      const g = o.global_homology;
+      html += `<h3>Global glued complex</h3><div class="card"><div class="kv">
+        <span class="k">cells (0, 1, 2, 3)</span><span class="v">${g.cells.join(" · ")}</span>
+        <span class="k">levels / shared slab 2-cells</span><span class="v">${g.levels} / ${g.shared_slab_faces}</span>
+        <span class="k">overlay == 2LSB (exact)</span><span class="v">${g.overlay_matches_2lsb_exact ? "✓" : "✗"}</span></div></div>
+        <h3>Per storey (one storey cannot see slab caps)</h3><table><tr><th>storey</th><th>β</th><th class="n">χ</th><th class="n">cells</th></tr>
+        ${o.storeys.map((s) => `<tr><td>${esc(s.id)}</td><td class="mono">[${s.homology.closed_complex.betti.join(",")}]</td><td class="n">${s.homology.closed_complex.euler}</td><td class="n">${s.cells.join("/")}</td></tr>`).join("")}</table>`;
+    }
+  } else if (m === "slabs") {
+    if (S.kind !== "building") html += `<div class="card"><p>2LSB slabs are inter-storey interfaces of <code>building/1</code>. This preset is a single-level ${S.kind} model.</p></div>`;
+    else {
+      html += `<p class="note">Each piece is a face group of the exact trapezoidal overlay of the two plans meeting at the slab plane. Areas are exact BigRat values (mm²), checked against the independent 2LSB clipper.</p>`;
+      o.scene.slabs.forEach((sl, k) => {
+        const ex = o.slabs_2lsb[k];
+        html += `<h3>${esc(sl.between[0])} → ${esc(sl.between[1])} &middot; z ${f2(sl.z_mm / 1000)} m</h3>
+          <div class="kv" style="margin-bottom:6px"><span class="k">conserved exactly</span><span class="v">${ex.conserved_exact ? "✓" : "✗"}</span><span class="k">slivers &lt; 1e-4 m²</span><span class="v">${ex.sliver_count}</span></div>
+          <table><tr><th></th><th>lower → upper</th><th class="n">m²</th><th class="n">exact mm²</th></tr>
+          ${sl.pieces.map((p, i) => { const r = p.area_mm2_rat, s = r[1] === "1" ? r[0] : r[0] + "/" + r[1]; return `<tr class="pick" data-piece="${k}:${i}"><td><span class="sw" style="background:${slabColor(p)}"></span></td><td>${esc(p.lower)} → ${esc(p.upper)}</td><td class="n">${f2(p.area_m2, 3)}</td><td class="n" title="${esc(s)}">${esc(s.length > 18 ? s.slice(0, 17) + "…" : s)}</td></tr>`; }).join("")}</table>`;
+      });
+    }
+  } else if (m === "egress") {
+    if (S.kind !== "building") html += `<div class="card"><p>Physical egress is computed for <code>building/1</code> (regularized visibility graph, clearance configuration space). This preset reports circulation hops only.</p></div>`;
+    else {
+      const e = o.scene.egress[S.clear], full = S.clear === String(o.building_egress.clearance_mm) ? o.building_egress : null;
+      html += `<div class="btnrow"><button class="chip-btn ${S.clear === "0" ? "on" : ""}" data-clear="0">0 mm</button><button class="chip-btn ${S.clear === "305" ? "on" : ""}" data-clear="305">305 mm NFPA clearance</button></div>
+        <div class="card"><div class="kv">
+          <span class="k">max building travel</span><span class="v">${f2(e.max_building_travel_m, 3)} m</span>
+          <span class="k">f64 error bound eps_bound_m</span><span class="v">${e.eps_bound_m.toExponential(2)}</span>
+          <span class="k">unreachable rooms</span><span class="v">${e.unreachable_rooms.length ? esc(e.unreachable_rooms.join(", ")) : "none"}</span>
+          <span class="k">pinched portals</span><span class="v">${e.pinched_portals.length ? esc(e.pinched_portals.map((p) => p.portal).join(", ")) : "none"}</span>
+          ${full ? `<span class="k">open-plan anchors / pitch</span><span class="v">${full.portal_anchors} / ${full.portal_spacing_mm} mm</span>` : ""}
+        </div></div>
+        <table><tr><th>room</th><th>source</th><th class="n">travel m</th></tr>
+        ${e.rooms.map((r) => { const src = sourceKind(r.room); return `<tr class="pick ${S.sel === r.room ? "sel" : ""}" data-room="${esc(r.room)}"><td>${esc(r.room)}</td><td><span class="badge ${src}">${src}</span></td><td class="n">${f2(r.travel_m, 3)}</td></tr>`; }).join("")}</table>
+        <p class="note">Default sources are the clear room corners, plus dense lattice samples in rooms with holes (where the farthest point can sit off a vertex). At 305 mm the walker's centre cannot reach a wall corner, so corner sources move inward and a room's maximum can drop; for any fixed point, d(305) ≥ d(0) is tested. Open-plan boundaries are crossed at exact lattice anchors, never longer than the L0.4 midpoint model.</p>
+        <h3>Doors · click to close or reopen</h3>${doorsHTML()}`;
+    }
+  } else if (m === "thermal") {
+    const th = o.thermal || { outsideWatts: o.outsideWatts, balance: o.balance, rooms: o.rooms };
+    if (!th || th.balance == null) html += `<div class="card"><p>No thermal inputs (outside temperature and U-values) in this model.</p></div>`;
+    else {
+      const [lo, hi] = tempRange();
+      html += `<div class="card"><div class="kv"><span class="k">heat to outside</span><span class="v">${f2(th.outsideWatts, 1)} W</span><span class="k">energy balance residual</span><span class="v">${th.balance.toExponential(2)} W</span><span class="k">range</span><span class="v">${f2(lo, 1)} – ${f2(hi, 1)} °C</span></div>
+        <p>Steady-state diagonal conductance network: walls, doors, open-plan links, slabs (2LSB areas), ground and roof. No thermal mass or solar gain.</p></div>
+        <table><tr><th>room</th><th class="n">°C</th><th class="n">load W</th></tr>${th.rooms.map((r) => `<tr class="pick ${S.sel === r.id ? "sel" : ""}" data-room="${esc(r.id)}"><td><span class="sw" style="background:${r.temp == null ? "#555" : ramp((r.temp - lo) / Math.max(1e-9, hi - lo))}"></span> ${esc(r.id)}</td><td class="n">${f2(r.temp, 2)}</td><td class="n">${f2(r.load, 1)}</td></tr>`).join("")}</table>`;
+    }
+  } else if (m === "diff") {
+    const g = gateState();
+    html += `<div class="gatecard ${g.cls}"><div class="big">${esc(g.big)}</div><div class="sub">${esc(g.sub)}</div></div>`;
+    if (S.diff && !S.diff.error && !S.err) {
+      const regs = S.diff.regressions;
+      if (regs.length) html += `<table><tr><th>code</th><th>room</th><th class="n">hops</th></tr>${regs.map((r) => `<tr><td class="mono" style="color:${r.code === "LOST_EXTERIOR" ? "var(--bad)" : "var(--warn)"}">${esc(r.code)}</td><td>${esc(r.room)}</td><td class="n">${r.before} → ${r.after == null ? "∅" : r.after}</td></tr>`).join("")}</table>`;
+      const ws = wallSummary(S.diff);
+      html += `<h3>Canonical-line wall diff</h3><div class="card"><div class="kv">
+        <span class="k">unchanged span</span><span class="v">${f2(ws.unchanged / 1000)} m</span><span class="k">host changed</span><span class="v">${f2(ws.host / 1000)} m</span>
+        <span class="k">removed / added</span><span class="v">${f2(ws.removed / 1000)} / ${f2(ws.added / 1000)} m</span><span class="k">empty wall diff</span><span class="v">${ws.empty ? "✓" : "✗"}</span></div>
+        <p>Walls are keyed by their primitive integer line and coalesced into intervals, so splitting a wall at a T-junction is not a change.</p></div>`;
+    }
+    html += `<h3>Scenarios</h3><div class="btnrow">${scenarios().map((s, i) => `<button class="chip-btn" data-scn="${i}">${esc(s.t)}</button>`).join("")}<button class="chip-btn" data-scn="reset">Reset to preset</button></div>
+      <h3>Doors · click to close or reopen</h3>${doorsHTML()}
+      <details><summary>Edit source JSON (applied through the WASM kernel)</summary><textarea id="json" spellcheck="false">${esc(JSON.stringify(S.edited, null, 1))}</textarea><div class="btnrow"><button class="chip-btn" id="apply">Apply</button><span id="jsonerr" class="note"></span></div></details>`;
+  }
+  panel.innerHTML = html;
+}
+function wallSummary(d) {
+  const parts = d.building ? d.storeys.map((s) => s.diff.wall_summary) : [d.wall_summary];
+  return parts.reduce((a, w) => ({ unchanged: a.unchanged + w.unchanged_span_mm, host: a.host + w.host_changed_span_mm, removed: a.removed + w.removed_span_mm, added: a.added + w.added_span_mm, empty: a.empty && w.empty_diff }), { unchanged: 0, host: 0, removed: 0, added: 0, empty: true });
+}
+function sourceKind(id) {
+  const r = S.out.building_egress.rooms.find((x) => x.room === id);
+  return r ? r.sampler : "corners";
+}
+
+// ------------------------------------------------------------------ scenarios
+function gcd(a, b) { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; }
+function refragment(doc) {
+  const d = clone(doc);
+  const rooms = d.schema === "building/1" ? d.storeys[0].rooms : d.rooms;
+  for (const r of rooms) {
+    for (let i = 0; i < r.loop.length; i++) {
+      const p = d.vertices[r.loop[i]], q = d.vertices[r.loop[(i + 1) % r.loop.length]];
+      const g = gcd(q[0] - p[0], q[1] - p[1]);
+      if (g < 2) continue;
+      const k = Math.floor(g / 2), m = [p[0] + ((q[0] - p[0]) / g) * k, p[1] + ((q[1] - p[1]) / g) * k];
+      const id = "tjunction_" + r.id;
+      d.vertices[id] = m;
+      r.loop.splice(i + 1, 0, id);
+      return d;
+    }
+  }
+  return d;
+}
+function scenarios() {
+  const list = [];
+  if (S.kind !== "boxes") {
+    list.push({ t: "Re-fragment a wall (expect PASS)", run: () => { S.edited = refragment(S.edited); } });
+    list.push({ t: "Close every exit (expect LOST_EXTERIOR)", run: () => { doorsOf(S.edited).filter((d) => d.rooms.includes("OUT")).forEach((d) => S.closed.add(d.id)); } });
+  }
+  if (S.key === "three_storey_ring") {
+    list.push({ t: "Split L2 West (expect HOST_CHANGED)", run: () => {
+      const d = S.edited;
+      Object.assign(d.vertices, { m0: [6000, 6000], m1: [6000, 12000], gw0: [6000, 8000], gw1: [6000, 9000] });
+      const st = d.storeys[1];
+      const w = st.rooms.find((r) => r.id === "L2_West");
+      if (!w || st.rooms.some((r) => r.id === "L2_Gallery")) return;
+      w.loop = ["s3", "m0", "m1", "n0"];
+      st.rooms.push({ id: "L2_Gallery", loop: ["m0", "c0", "c3", "m1"] });
+      st.doors.push({ id: "L2_GW", a: "gw0", b: "gw1", height: 2100, rooms: ["L2_West", "L2_Gallery"] });
+    } });
+  }
+  return list;
+}
+
+// ------------------------------------------------------------------ chrome + events
+function renderChrome() {
+  $("#presets").innerHTML = PRESETS.map((p) => `<button class="preset ${S.key === p.key ? "on" : ""}" data-preset="${p.key}"><span class="t">${esc(p.t)}</span><span class="s">${esc(p.s)}</span></button>`).join("");
+  $("#modes").innerHTML = MODES.map(([k, t], i) => `<button role="tab" class="${S.mode === k ? "on" : ""}" data-mode="${k}" aria-selected="${S.mode === k}">${esc(t)}<kbd>${i + 1}</kbd></button>`).join("");
+  $("#kstat").innerHTML = `<b>●</b> wasm ${META.wasm_bytes.toLocaleString()} B · sha256 ${META.wasm_sha256.slice(0, 12)}<br>kernel src ${META.src_sha256.slice(0, 12)} · ${esc(META.kernel)}`;
+  $("#explode").disabled = !S.out || S.out.scene.kind !== "building";
+}
+function renderLegend() {
+  if (!S.out) return;
+  const m = S.mode;
+  let h = "";
+  if (m === "topology") h = S.kind === "building"
+    ? `${S.out.scene.storeys.map((s, k) => `<span class="legendline"><span class="sw" style="background:${TINT[k % TINT.length]}"></span>${esc(s.id)}</span>`).join("")}<div class="row"><span class="sw line" style="background:#e8f4ff"></span>door link <span class="sw line" style="background:#9fd0ff"></span>open plan <span class="sw line" style="background:#f2b84b"></span>stair <span class="sw line" style="background:#4fd1a5"></span>exit</div>`
+    : `<div class="row">rooms tinted by circulation component (β₀ rooms only = ${homologyOf().circ.rooms_only.beta0})</div><div class="row"><span class="sw line" style="background:#e8f4ff"></span>door link <span class="sw line" style="background:#9fd0ff"></span>open plan <span class="sw line" style="background:#4fd1a5"></span>exit</div>`;
+  if (m === "slabs") h = `<div class="row"><span class="sw" style="background:#e9c46a"></span>lower room → OUT (exposed roof)</div><div class="row"><span class="sw" style="background:#e76f51"></span>OUT → upper room (overhang)</div><div class="row"><span class="sw" style="background:hsl(200,55%,62%)"></span>room ↔ room slab piece</div>`;
+  if (m === "egress") h = `<div class="row"><span class="sw line" style="background:#7cc4ff"></span>0 mm path <span class="sw line" style="background:#ff9f5a;margin-left:8px"></span>305 mm path</div><div class="row">thick = worst room (or selected) · dashed = stair · <span class="sw" style="background:#4fd1a5"></span>exit</div>`;
+  if (m === "thermal") { const [lo, hi] = tempRange(); h = `<div class="row"><span class="mono">${f2(lo, 1)}°</span><span class="ramp"></span><span class="mono">${f2(hi, 1)}°C</span></div>`; }
+  if (m === "diff") h = `<div class="row"><span class="sw" style="background:rgba(255,107,107,.7)"></span>lost exterior <span class="sw" style="background:rgba(242,184,75,.6);margin-left:8px"></span>longer route <span class="sw" style="background:#ff6b6b;margin-left:8px"></span>closed door</div>`;
+  $("#legend").innerHTML = h;
+}
+function renderAll() {
+  $("#err").classList.toggle("hidden", !S.err);
+  if (S.err) $("#err").textContent = "Kernel rejected the edit: " + S.err + " — showing the last valid model";
+  renderChrome(); renderStrip(); renderPanel(); renderLegend(); draw();
+}
+
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-preset],[data-mode],[data-view],[data-door],[data-clear],[data-room],[data-scn],#apply");
+  if (!t) return;
+  if (t.dataset.preset) { loadPreset(t.dataset.preset); return; }
+  if (t.dataset.mode) { S.mode = t.dataset.mode; renderAll(); return; }
+  if (t.dataset.view) { fitView(t.dataset.view); return; }
+  if (t.dataset.door) { const id = t.dataset.door; S.closed.has(id) ? S.closed.delete(id) : S.closed.add(id); recompute(); return; }
+  if (t.dataset.clear) { S.clear = t.dataset.clear; renderAll(); return; }
+  if (t.dataset.room) { S.sel = S.sel === t.dataset.room ? null : t.dataset.room; renderAll(); return; }
+  if (t.dataset.scn) {
+    if (t.dataset.scn === "reset") { S.edited = clone(S.base); S.closed = new Set(); }
+    else scenarios()[+t.dataset.scn].run();
+    recompute(); return;
+  }
+  if (t.id === "apply") {
+    try { S.edited = JSON.parse($("#json").value); const ids = new Set(doorsOf(S.edited).map((d) => d.id)); S.closed = new Set([...S.closed].filter((x) => ids.has(x))); recompute(); }
+    catch (e) { $("#jsonerr").textContent = "JSON parse error: " + e.message; }
+  }
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.tagName === "TEXTAREA" || ev.target.tagName === "INPUT") return;
+  const d = ev.target.closest && ev.target.closest("[data-door]");
+  if (d && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); d.click(); return; }
+  const i = "12345".indexOf(ev.key);
+  if (i >= 0) { S.mode = MODES[i][0]; renderAll(); }
+  if (ev.key === "c") { S.clear = S.clear === "0" ? "305" : "0"; renderAll(); }
+});
+$("#panel").addEventListener("mouseover", (ev) => { const r = ev.target.closest("[data-piece]"); const h = r ? r.dataset.piece : null; if (h !== S.hover) { S.hover = h; draw(); } });
+$("#explode").addEventListener("input", (ev) => { S.explode = ev.target.value / 100; S.cache = null; draw(); });
+$("#roof").addEventListener("change", (ev) => { S.roof = ev.target.checked; draw(); });
+let drag = null;
+cv.addEventListener("pointerdown", (ev) => { drag = { x: ev.clientX, y: ev.clientY, yaw: S.yaw, elev: S.elev, px: S.panX, py: S.panY, pan: ev.shiftKey || ev.button === 2, moved: false }; cv.setPointerCapture(ev.pointerId); cv.classList.add("drag"); });
+cv.addEventListener("pointermove", (ev) => {
+  if (!drag) return;
+  const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+  if (drag.pan) { S.panX = drag.px + dx; S.panY = drag.py + dy; }
+  else { S.yaw = drag.yaw + dx * 0.008; S.elev = Math.max(0.05, Math.min(Math.PI / 2 - 1e-4, drag.elev + dy * 0.006)); }
+  draw();
+});
+cv.addEventListener("pointerup", (ev) => {
+  cv.classList.remove("drag");
+  if (drag && !drag.moved) {
+    const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0); // paths are in CSS px; isPointInPath takes device px
+    let hit = null;
+    for (const p of PICK) if (ctx.isPointInPath(p.path, x * DPR, y * DPR, "evenodd")) hit = p.id;
+    S.sel = hit === S.sel ? null : hit;
+    renderAll();
+  }
+  drag = null;
+});
+cv.addEventListener("contextmenu", (ev) => ev.preventDefault());
+cv.addEventListener("wheel", (ev) => { ev.preventDefault(); S.zoom = Math.max(0.2, Math.min(12, S.zoom * Math.exp(-ev.deltaY * 0.0012))); draw(); }, { passive: false });
+cv.addEventListener("dblclick", () => fitView("fit"));
+window.addEventListener("resize", resize);
+
+// ------------------------------------------------------------------ self-test (?selftest=1)
+function selftest() {
+  const res = { ok: true, presets: [], wasm_sha256: META.wasm_sha256 };
+  const fail = (msg) => { res.ok = false; (res.errors = res.errors || []).push(msg); };
+  for (const p of PRESETS) {
+    const r = { key: p.key };
+    try {
+      loadPreset(p.key);
+      if (S.err || !S.out || !S.out.scene) throw new Error("compile: " + S.err);
+      r.ms = Math.round(S.ms);
+      r.beta = homologyOf().cc.betti;
+      if (JSON.stringify(r.beta) !== JSON.stringify(p.beta)) fail(`${p.key} beta ${r.beta}`);
+      if (S.kind === "building") {
+        for (const c of ["0", "305"]) if (!S.out.scene.egress[c] || S.out.scene.egress[c].unreachable_rooms.length) fail(`${p.key} egress ${c}`);
+        r.max_travel = [S.out.scene.egress["0"].max_building_travel_m, S.out.scene.egress["305"].max_building_travel_m];
+      }
+      for (const [m] of MODES) { S.mode = m; for (const c of ["0", "305"]) { S.clear = c; renderAll(); } }
+      S.mode = "topology";
+      if (S.kind !== "boxes") {
+        if (S.diff.issue_gate_blocked) fail(`${p.key} self-diff blocked`);
+        scenarios()[1].run(); recompute();
+        r.exits_closed = S.diff.blocked_codes;
+        if (!S.diff.issue_gate_blocked || !S.diff.blocked_codes.includes("LOST_EXTERIOR")) fail(`${p.key} closing exits did not block`);
+        S.edited = clone(S.base); S.closed = new Set();
+        scenarios()[0].run(); recompute();
+        r.refragment = S.diff.issue_gate_blocked ? "BLOCKED" : "PASS";
+        if (S.diff.issue_gate_blocked || !wallSummary(S.diff).empty) fail(`${p.key} re-fragmentation not invariant`);
+        if (p.key === "three_storey_ring") {
+          S.edited = clone(S.base); scenarios()[2].run(); recompute();
+          r.split = S.diff.blocked_codes;
+          if (!S.diff.blocked_codes.includes("HOST_CHANGED")) fail("split did not raise HOST_CHANGED");
+        }
+      }
+    } catch (e) { fail(`${p.key}: ${e.message}`); }
+    res.presets.push(r);
+  }
+  loadPreset("courtyard_tower");
+  $("#selftest").textContent = JSON.stringify(res);
+  $("#selftest").dataset.ok = String(res.ok);
+  document.title = res.ok ? "SELFTEST PASS" : "SELFTEST FAIL";
+}
+
+boot().then(() => {
+  resize();
+  const q = new URLSearchParams(location.search);
+  loadPreset(q.get("preset") && FIX[q.get("preset")] ? q.get("preset") : "courtyard_tower");
+  if (q.get("mode")) { S.mode = q.get("mode"); renderAll(); }
+  if (q.get("clear")) { S.clear = q.get("clear"); renderAll(); }
+  if (q.get("selftest")) selftest();
+}).catch((e) => { $("#err").classList.remove("hidden"); $("#err").textContent = "WASM failed to start: " + e.message; document.title = "SELFTEST FAIL"; });
+</script>
+</body>
+</html>

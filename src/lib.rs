@@ -63,6 +63,7 @@ pub mod homology;
 pub mod lineage;
 pub mod num;
 mod prism;
+pub mod scene;
 pub mod slab;
 pub mod thermal;
 
@@ -75,7 +76,11 @@ pub fn compile(doc: &V, matrices: bool) -> Res<V> {
         if !doc["imprint_um"].is_null() {
             return prism::imprint(doc, matrices);
         }
-        return prism::compile(doc, matrices);
+        let mut out = prism::compile(doc, matrices)?;
+        if doc["scene"] == json!(true) {
+            out["scene"] = scene::prism_scene(doc)?;
+        }
+        return Ok(out);
     }
     if doc["schema"] == "building/1" {
         return building::compile(doc);
@@ -451,6 +456,9 @@ pub fn compile(doc: &V, matrices: bool) -> Res<V> {
     }
     // Build indexed boundary matrices for dual-field homology check when complex size is modest
     let mut out = json!({"rooms":rooms,"interfaces":links,"cells":basis.each_ref().map(|s|s.len()),"outsideWatts":sol.outside_watts,"balance":sol.balance,"chain":true});
+    if doc["scene"] == json!(true) {
+        out["scene"] = scene::box_scene(doc)?;
+    }
     if basis[2].len() <= 20000 {
         let mut bmats: Vec<Vec<homology::Column>> = Vec::with_capacity(3);
         for k in 1..=3 {

@@ -1,0 +1,61 @@
+{
+  "schema": "building/1",
+  "outside": 2.0,
+  "u": { "outside": 0.38, "inside": 1.15, "slab": 0.75, "virtual": 3.2, "door": 1.9 },
+  "vertices": {
+    "o0": [0, 0], "o1": [24000, 0], "o2": [24000, 18000], "o3": [0, 18000],
+    "s2": [24000, 6000], "s3": [0, 6000], "n0": [0, 12000], "n1": [24000, 12000],
+    "c0": [8000, 6000], "c1": [16000, 6000], "c2": [16000, 12000], "c3": [8000, 12000],
+    "x0": [11000, 0], "x1": [12600, 0], "x2": [20000, 18000], "x3": [21500, 18000],
+    "sw0": [2000, 6000], "sw1": [3000, 6000], "wn0": [3000, 12000], "wn1": [4000, 12000],
+    "en0": [20000, 12000], "en1": [21000, 12000]
+  },
+  "storeys": [
+    {
+      "id": "L1", "z_mm": 0, "height_mm": 3500,
+      "rooms": [
+        { "id": "L1_South", "loop": ["o0", "o1", "s2", "s3"], "temp": 20.0, "egress_sources": [[23000, 5000], [1000, 1000]] },
+        { "id": "L1_East", "loop": ["c1", "s2", "n1", "c2"], "watts": 300.0 },
+        { "id": "L1_North", "loop": ["n0", "n1", "o2", "o3"], "temp": 19.0 },
+        { "id": "L1_West", "loop": ["s3", "c0", "c3", "n0"], "watts": 150.0 }
+      ],
+      "virtual": [["L1_South", "L1_East"]],
+      "doors": [
+        { "id": "L1_Entry", "a": "x0", "b": "x1", "height": 2400, "rooms": ["L1_South", "OUT"] },
+        { "id": "L1_NorthExit", "a": "x2", "b": "x3", "height": 2400, "rooms": ["L1_North", "OUT"] },
+        { "id": "L1_SW", "a": "sw0", "b": "sw1", "height": 2100, "rooms": ["L1_South", "L1_West"] },
+        { "id": "L1_WN", "a": "wn0", "b": "wn1", "height": 2100, "rooms": ["L1_West", "L1_North"] },
+        { "id": "L1_EN", "a": "en0", "b": "en1", "height": 2100, "rooms": ["L1_East", "L1_North"] }
+      ]
+    },
+    {
+      "id": "L2", "z_mm": 3500, "height_mm": 3200,
+      "rooms": [
+        { "id": "L2_South", "loop": ["o0", "o1", "s2", "s3"], "watts": 400.0 },
+        { "id": "L2_East", "loop": ["c1", "s2", "n1", "c2"], "egress_sources": [[23000, 11000]] },
+        { "id": "L2_North", "loop": ["n0", "n1", "o2", "o3"], "watts": 250.0 },
+        { "id": "L2_West", "loop": ["s3", "c0", "c3", "n0"], "temp": 21.0 }
+      ],
+      "virtual": [["L2_South", "L2_East"]],
+      "doors": [
+        { "id": "L2_SW", "a": "sw0", "b": "sw1", "height": 2100, "rooms": ["L2_South", "L2_West"] },
+        { "id": "L2_WN", "a": "wn0", "b": "wn1", "height": 2100, "rooms": ["L2_West", "L2_North"] },
+        { "id": "L2_EN", "a": "en0", "b": "en1", "height": 2100, "rooms": ["L2_East", "L2_North"] }
+      ]
+    },
+    {
+      "id": "L3", "z_mm": 6700, "height_mm": 3000, "slope": [0, 20],
+      "rooms": [
+        {
+          "id": "L3_Ring", "loop": ["o0", "o1", "o2", "o3"],
+          "holes": [{ "kind": "courtyard", "loop": ["c0", "c1", "c2", "c3"] }],
+          "watts": 500.0
+        }
+      ]
+    }
+  ],
+  "stairs": [
+    { "id": "S_W", "rooms": ["L1_West", "L2_West"], "entries": [[2000, 9000], [2000, 9000]], "nosing_length_m": 5.9 },
+    { "id": "S_E", "rooms": ["L2_East", "L3_Ring"], "entries": [[22000, 9000], [22000, 9000]] }
+  ]
+}

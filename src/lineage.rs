@@ -115,6 +115,77 @@ fn host_at(ivs: &[Interval], lo: i64, hi: i64) -> Option<&[String; 2]> {
 /// Compile a deterministic, re-fragmentation-invariant topological lineage & semantic addendum diff
 /// between two compiled Strata revisions `rev_a` -> `rev_b`.
 pub fn diff(rev_a: &V, rev_b: &V) -> Res<V> {
+    if rev_a["walls"].is_null() && rev_a["storeys"].is_array() && rev_b["storeys"].is_array() {
+        return diff_building(rev_a, rev_b);
+    }
+    diff_flat(rev_a, rev_b)
+}
+
+/// L0.5: `strata.diff/1` over two compiled `building/1` outputs. Each storey is diffed on its own
+/// canonical lines (walls on different storeys may share a plan line), rooms carry the building-wide
+/// hop count (`building_hops`, stairs included), and the issue gate blocks if any storey blocks.
+fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
+    let flat = |rev: &V, sid: &str| -> V {
+        let st = rev["storeys"].as_array().and_then(|ss| ss.iter().find(|s| s["id"] == sid));
+        match st {
+            None => json!({"walls": [], "rooms": [], "doors": []}),
+            Some(st) => {
+                let rooms: Vec<V> = st["rooms"]
+                    .as_array()
+                    .map(|rs| {
+                        rs.iter()
+                            .map(|r| {
+                                let id = r["id"].as_str().unwrap_or("");
+                                json!({"id": id, "area": r["area"], "hops": rev["building_hops"][id]})
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                json!({"walls": st["walls"], "rooms": rooms, "doors": st["doors"]})
+            }
+        }
+    };
+    let mut ids: Vec<String> = Vec::new();
+    for rev in [rev_a, rev_b] {
+        for st in rev["storeys"].as_array().into_iter().flatten() {
+            let id = st["id"].as_str().ok_or("STOREY_ID")?.to_string();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let mut storeys = Vec::new();
+    let mut regressions = Vec::new();
+    let mut codes: Set<String> = Set::new();
+    let mut blocked = false;
+    let mut empty = true;
+    for sid in &ids {
+        let d = diff_flat(&flat(rev_a, sid), &flat(rev_b, sid)).map_err(|e| format!("{e} storey={sid}"))?;
+        blocked |= d["issue_gate_blocked"] == json!(true);
+        empty &= d["wall_summary"]["empty_diff"] == json!(true);
+        for r in d["regressions"].as_array().into_iter().flatten() {
+            let mut r = r.clone();
+            r["storey"] = json!(sid);
+            regressions.push(r);
+        }
+        for c in d["blocked_codes"].as_array().into_iter().flatten() {
+            codes.insert(c.as_str().unwrap_or("").to_string());
+        }
+        storeys.push(json!({"storey": sid, "diff": d}));
+    }
+    Ok(json!({
+        "schema": "strata.diff/1",
+        "building": true,
+        "refragmentation_invariant": true,
+        "empty_wall_diff": empty,
+        "storeys": storeys,
+        "regressions": regressions,
+        "blocked_codes": codes,
+        "issue_gate_blocked": blocked,
+    }))
+}
+
+fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
     let walls_a = rev_a["walls"].as_array().ok_or("REV_A_WALLS")?;
     let walls_b = rev_b["walls"].as_array().ok_or("REV_B_WALLS")?;
     let map_a = build_line_maps(walls_a)?;
@@ -331,6 +402,10 @@ pub fn diff(rev_a: &V, rev_b: &V) -> Res<V> {
     }
 
     let issue_gate_blocked = lost_exterior || any_wall_host_changed;
+    let blocked_codes: Vec<&str> = [lost_exterior.then_some("LOST_EXTERIOR"), any_wall_host_changed.then_some("HOST_CHANGED")]
+        .into_iter()
+        .flatten()
+        .collect();
     let is_empty_wall_diff = line_changes.is_empty();
 
     Ok(json!({
@@ -356,6 +431,7 @@ pub fn diff(rev_a: &V, rev_b: &V) -> Res<V> {
             "modified": modified_doors,
         },
         "regressions": regressions,
+        "blocked_codes": blocked_codes,
         "issue_gate_blocked": issue_gate_blocked,
     }))
 }

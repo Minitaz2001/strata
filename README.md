@@ -1,77 +1,100 @@
 # Strata
 
-**A zero-dependency Rust/WASM exact cellular building kernel and deterministic verification engine for agent-native BIM.**
+**An exact cellular building kernel in zero-dependency Rust that compiles to WASM, for agent-native BIM.**
 
-Strata treats a building not as a soup of floating-point B-reps or deeply nested IFC entities, but as an exact integer/rational cellular complex (`B1`, `B2`, `B3`) with first-class topological verification, exact multi-storey second-level space boundaries (2LSB), steady-state thermal balance, regularized visibility-graph egress, and re-fragmentation-invariant semantic diffing.
+Strata compiles a building into one exact integer/rational cell complex `(B1, B2, B3)` and answers everything from that single object: topology, inter-storey slab interfaces (2LSB), thermal balance, clearance-aware egress, and a re-fragmentation-invariant semantic diff with an issue gate. No floating point decides topology, visibility or a gate.
 
-## Why Strata exists
+**Open [`studio/Strata-Studio.html`](studio/Strata-Studio.html) in any modern browser.** It is one offline file: the release WASM kernel and five fixtures are embedded, with no server, CDN or `node_modules`. Every number on screen comes from the kernel running in your tab.
 
-1. **Agent reliability scales with IR compression and exact diagnostics.** In controlled editing benchmarks against IFC (`IfcOpenShell`), replacing raw IFC with Strata's compact self-diagnosing cellular IR doubled small-model strict solve rates (Haiku: 81% vs 44% `strict_core`, 75% vs 22% `strict_full`; Opus: 9/9 `strict_full`).
-2. **Real BIM failures are consistency & omission failures on the issued surface.** Exact canonical-line interval diffing (`strata-l0 --diff`) makes semantic addenda and host-change issue gates computable rather than hand-written, and invariant to T-junction re-fragmentation.
-3. **Zero floating-point topology.** All geometric predicates run in exact `i128` (43–87 bit budgets) and arbitrary-precision `BigInt`/`BigRat` (`src/num.rs`) with zero external crate dependencies beyond `serde_json`, compiling cleanly offline to native binaries and `wasm32-unknown-unknown`.
+## Why
 
-## Architecture (`src/`)
+1. **Agents edit better against a compact, self-diagnosing IR.** In the `bimkernel/strata/exp1` editing benchmark, Haiku solved 81% of tasks strict-core on Strata's IR against 44% on raw IFC via IfcOpenShell (75% vs 22% strict-full), and Opus went 9/9 strict-full. These numbers are from that study and were not re-measured in L0.5.
+2. **Real BIM failures are consistency and omission failures.** Exact canonical-line interval diffing turns "did this addendum lose an exit or rehost a wall?" into a computed gate, and splitting a wall at a T-junction is never a change.
+3. **Exactness is cheap at building scale.** `i128` predicates (43–95-bit budgets) plus an in-tree `BigInt`/`BigRat`, `serde_json` as the only dependency, and the same code native and in `wasm32-unknown-unknown`.
 
-| Module | Role & Mathematical Guarantees |
+## Measured (L0.5, this commit)
+
+| | |
 |---|---|
-| `num.rs` | Exact `i128` 2D predicates (`cross128`, `on_seg128`, `proper_cross128`) + zero-dependency arbitrary-precision `BigInt` / `BigRat` (eliminates >128-bit overflow in rational 2LSB intersection sums). |
-| `homology.rs` | Unit-coefficient (`±1`) gate, exact `Z` chain checks (`B1·B2 = 0`, `B2·B3 = 0`), dual-field sparse rank over **both `F_2` and `F_p`** (`F_2 == F_p` torsion/embedding detector via Alexander duality), explicitly separating `closed_complex`, `interior_solid_components`, and `circulation_graph` homology. |
-| `slab.rs` | Strict simple-ring validation (rejects zero-width spikes and bowties), exact integer ear-clipping with area conservation check, exact `BigRat` Sutherland-Hodgman convex clipping, and multi-storey 2LSB slab partitioning with exact rational conservation & sliver diagnostics (`< 1e-4 m²`). |
-| `egress.rs` | Regularized `cl(int(F))` exact-predicate 2D visibility graph with combinatorial angular-sector pinch-vertex guard (blocks edge-sharing hole seams, dangling 1-D exterior runs, and corner pinches), plus multi-source Dijkstra with explicit `f64` sum-of-roots error bound (`eps_bound_m`). **L0.4:** polygonal clearance (`clearance_mm`, e.g. 305) as the configuration space `R ⊖ K`, `K` = integer octagon circumscribing the clearance disk (exact `i128` segment-vs-open-convex test); `building_egress` stitches per-room graphs through door / open-plan portal throats and stairs. |
-| `arrangement.rs` | **L0.4:** exact segment noding (rational crossings, T-junctions, collinear overlaps) and a trapezoidal overlay of the two plans meeting at each slab plane; every overlay face is a convex disk, so gluing stays CW-valid. |
-| `lineage.rs` | Canonical primitive-normal integer line keying + coalesced 1-D interval-map overlay diff (`strata.diff/1`) invariant to T-junction re-fragmentation, exact per-line length conservation, parallel `moved_walls` offset detection, and deterministic `issue_gate_blocked`. |
-| `thermal.rs` | Shared partial-pivoting steady-state linear conductance Laplacian solver unifying box, `prism/1`, and `building/1` backends (verified cross-backend equality `<= 1e-12`). |
-| `building.rs` | Multi-storey `building/1` schema: contiguous stacking + top-only slope gate, typed holes (`courtyard \| shaft \| atrium`), CW-valid keyhole triangulation into regular 3-balls (courtyard donut yields exact solid-torus `β = [1, 1, 0, 0]`, `χ = 0`), exact 2LSB slabs, building-wide thermal & circulation. **L0.4:** `global_homology`, one glued `(B1, B2, B3)` complex for the whole building (see below), plus `building_egress`. |
-| `prism.rs` & `lib.rs` | Orthogonal box backend, `prism/1` arbitrary polygon + sloped-roof + bounded `imprint_um` junction repair backend, and `wasm32` C-ABI exports. |
+| Rust tests | **57 / 57**, zero warnings (`cargo test --locked --release`) |
+| Independent oracle | **11 / 11** checks (Shapely, voxel cubical Betti, brute-force geodesics) |
+| Global homology | tower `[1,0,0,0]`, atrium `[1,0,1,0]`, 3-storey ring `[1,1,0,0]`, all equal to the voxel oracle |
+| Dense worst-case egress | wide-hole room **13.3137 m** = analytic, where L0.4 corners reported 11.7396 m |
+| Multi-portal open plan | never longer than midpoint-only on 38 room/clearance pairs, up to 0.564 m shorter |
+| WASM kernel | 1,223,279 B stripped, 0 imports; full compile with scene 6–114 ms per fixture in Node (duplex box grid ~520 ms) |
+| Studio | 1.70 MB single HTML, rebuilt byte-identically, self-test PASS in headless Edge |
 
-## L0.4: what changed
+## Invariants the kernel enforces or verifies
 
-**Global glued complex (`global_homology` on `building/1`).** Storeys `k` and `k+1` are glued across their shared slab plane: both plans are overlaid exactly, so lower ceilings and upper floors are subdivided along the 2LSB overlay, and each shared slab piece becomes one 2-cell with a 3-cell on either side. Walls are re-chained through the overlay vertices on both levels. The complex is checked three ways. It must satisfy exact `Z` `d² = 0` with unit `±1` coefficients and `F_2 == F_p` ranks. Overlay face areas must reproduce every room area and every 2LSB interface area exactly (`BigRat`, `overlay_matches_2lsb_exact`). An independent voxel cubical oracle in `verify/oracle.py` must agree on the Betti numbers. On `courtyard_tower.json`, L1 is a solid torus per storey but the L2 slab caps the courtyard, so globally `β = [1,0,0,0]`. On the new `atrium_ring.json`, L2 is a ring under a full L3 roof, so the enclosed atrium shows up as `β = [1,0,1,0]`. A 3-storey ring stays `[1,1,0,0]`.
+- `B1·B2 = 0` and `B2·B3 = 0` exactly over Z, with unit ±1 coefficients, and rank over F2 equal to rank over Fp (no torsion).
+- Every room is a union of 3-balls. Rooms with holes are keyhole-triangulated with an exact area check.
+- Overlay face areas equal room areas, which equal the 2LSB interface areas, compared as BigRat equalities, not tolerances.
+- Egress legs are exact-visible in the regularized free space `R ⊖ K` (K is an octagon containing the clearance disk), and every path length equals `travel_m` within `eps_bound_m`.
+- For a fixed point, `d(305 mm) >= d(0)`. Open-plan crossings with multiple anchors are never longer than the L0.4 midpoint-only crossing.
+- `strata.diff/1` is invariant to wall re-fragmentation. `issue_gate_blocked` is true iff some room lost its exterior route (`LOST_EXTERIOR`) or some wall changed host (`HOST_CHANGED`).
 
-**Building egress (`building_egress`).** This returns per-room `travel_m`, the worst source and its `path` as `[storey_id, x_mm, y_mm]` waypoints (door midpoints and stair transitions included), `eps_bound_m`, `max_building_travel_m`, `unreachable_rooms`, `pinched_portals` and `blocked_portal_sides`. Set clearance with `"egress": {"clearance_mm": 305}` (default 0). Stairs need `"entries": [[x,y],[x,y]]`. `nosing_length_m` is used if given; otherwise the default is a straight 178 mm-riser / 279 mm-tread flight with no landings, labeled `nosing_source: default_…`. That default is a lower bound and is never the 3-D chord. Stairs without entries are listed in `stairs_without_entries` rather than routed.
+## L0.5: what changed
 
-**Clearance model, stated precisely.** The free space is `R ⊖ K`, so outer rings erode inward and holes expand outward implicitly. Convex room corners come out mitered, which is exact for a disk too. Hole corners and reflex room corners get the octagon's 3-facet bevel instead of a circular arc. Each wall is offset by between `c` and `1.0824 c`: exactly `c` for axis-aligned and 45° walls. So clearance is never under-estimated. Corridors narrower than `2c` are always unreachable, and off-axis corridors of width `[2c, 2.165c]` may be pinched conservatively. For explicit sources, `d(305) ≥ d(0)` is tested in both Rust and the oracle.
+- **Multi-portal open plan.** `virtual` boundaries are crossed at every exact lattice anchor on a midpoint-centred grid (`egress.portal_spacing_mm`, default 500; `0` restores L0.4).
+- **Dense worst-case sources.** In rooms with holes the farthest point can sit off a vertex, so default sources become clear corners, free bend vertices, clearance-offset edge samples and an interior lattice (`egress.sampler`: `holes` by default, or `all` / `corners`; `egress.sample_mm`, default 500). Each room reports `listed_travel_m`, the L0.4-style corner value, next to the new `travel_m`.
+- **Scene buffers.** `"scene": true` on `building/1`, `prism/1` or box documents adds `strata.scene/1`. It carries exact floor triangles (courtyards open), wall quads, sloped roofs, doors, stairs, 2LSB slab pieces with loops and exact BigRat area, and 3-D egress polylines at both 0 and 305 mm. Every other output key is unchanged.
+- **Building-aware diff.** `diff` on two compiled `building/1` outputs works per storey with building-wide hops, and reports `blocked_codes`.
+- **Bug fixed.** A door spanning a collinear wall vertex compiled fine but failed in egress with `PORTAL_NOT_ON_ROOM_BOUNDARY`, a bug since L0.4. The studio's own self-test found it.
 
-**L0.3 bugs fixed in this sprint.**
-- `BigRat::to_f64` returned NaN once the numerator and denominator both passed 2^1024.
-- `validate_room_region` tested only whole-edge midpoints. A hole could leave the outer ring through two outer vertices, overlap an outer edge past a reflex corner, or interpenetrate another hole through its vertices. L0.3 `shortest_egress` returned distances for such regions.
-- A room nested inside another room compiled silently. There is now an exact pairwise `ROOM_OVERLAP` gate.
-- Hole rings were not T-junction noded, and an already-claimed hole-edge side was skipped silently.
-- Door exit anchors used integer `(p+q)/2`, which can fall off a diagonal door segment.
+The pipeline, bit budgets, homology spaces, gluing and ABI are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Quickstart
 
-On Windows PowerShell (dot-source `env.ps1` if using the sibling local Rust toolchain; skip if `cargo` is on `PATH`):
-
 ```powershell
-. .\env.ps1
-cargo test --locked --release
+. .\env.ps1                                   # only if using the sibling local toolchain
+cargo test --locked --release                 # 57 tests
 cargo build --locked --release
-cargo build --locked --release --lib --target wasm32-unknown-unknown
+.\target\release\strata-l0.exe fixtures\three_storey_ring.json
+.\target\release\strata-l0.exe --diff rev_a_out.json rev_b_out.json
+..\bimkernel\.venv\Scripts\python.exe verify\oracle.py    # independent oracle (Shapely, SciPy)
 
-# Run on flagship fixtures
-.\target\release\strata-l0.exe fixtures\courtyard_tower.json
-.\target\release\strata-l0.exe fixtures\atrium_ring.json
-.\target\release\strata-l0.exe fixtures\duplex.json
-.\target\release\strata-l0.exe --diff rev_a.json rev_b.json
-
-# Independent Python/Shapely verification oracle
-..\bimkernel\.venv\Scripts\python.exe verify\oracle.py
+python studio\build_studio.py                 # cargo wasm32 build + embed -> studio\Strata-Studio.html
+python studio\verify_studio.py                # staleness, Node WASM harness, headless Edge self-test
 ```
 
-## Agentic Development Loop (`tools/nanbeige_swarm.py`)
+Studio views: **Topology & Homology** (the three homology spaces plus the circulation graph drawn in 3-D), **2LSB Slabs** (overlay pieces floating between exploded storeys), **Egress 0 vs 305 mm**, **Thermal**, and **Live Diff & Issue Gate** (close doors, re-fragment a wall, split a room or edit JSON, and watch `PASS` / `BLOCKED: LOST_EXTERIOR / HOST_CHANGED`). Keys `1`–`5` switch views and `c` toggles clearance.
 
-This repository includes a reusable CLI harness (used in L0.4 to draft the clearance predicate, octagon obstacle and segment noding; the noding draft failed 2/15 hidden tests and hid a third untested bug, so every swarm output is re-derived and audited before porting) for delegating well-defined, test-verified algorithmic kernels to a local **Nanbeige4.3-3B B=4 DFlash 2 Stigmergic Blackboard Swarm** (~100–145 tok/s/slot × 4 slots on a 12 GB RTX 4080, up to 5.5k tokens/slot, strict `try/finally` teardown to `0 MiB` VRAM), followed by frontier-model adversarial audit and Rust integration:
+## Module map (`src/`)
+
+| Module | Role |
+|---|---|
+| `num.rs` | exact `i128` predicates, in-tree `BigInt` / `BigRat` |
+| `homology.rs` | unit-coefficient gate, Z chain checks, dual-field sparse rank, graph homology |
+| `slab.rs` | strict ring validation, exact ear-clipping, BigRat convex clipping, 2LSB partition |
+| `arrangement.rs` | exact segment noding and trapezoidal level overlays for gluing |
+| `building.rs` | `building/1`: storeys, typed holes, doors, global glued complex, thermal, scene |
+| `egress.rs` | regularized visibility, octagon clearance space, portals, stairs, dense sampler |
+| `scene.rs` | `strata.scene/1` buffers, boundary-loop extraction, prism/box scenes |
+| `lineage.rs` | `strata.diff/1`: canonical lines, interval maps, moved walls, building-aware gate |
+| `thermal.rs`, `prism.rs`, `lib.rs` | shared conductance solver, `prism/1`, box backend, WASM ABI |
+
+## Local model loop (`tools/nanbeige_swarm.py`)
+
+Well-specified algorithmic kernels are drafted by a local Nanbeige4.3-3B swarm: B=5 slots, DFlash 2 speculative decoding, 32k total context, strict `try/finally` teardown to 0 MiB VRAM. Every draft is then re-derived and audited before anything is ported. L0.5 sprint, peak 7.83 GiB on a 12 GB RTX 4080, about 80–109 tok/s per slot:
+
+| Task | public | hidden | audit |
+|---|---|---|---|
+| portal anchor lattice | 8/8 | 12/12 | 0 mismatches in 20k-case differential fuzz; the spec itself was then revised for clearance monotonicity |
+| clearance offset samples | 7/7 | 8/9 | dedup compared a tuple with a list, so it never fired; 5 fuzz mismatches |
+| overlay boundary loops | 1/7 | 1/9 | every draft failed; re-derived by hand (local-sector rule, exact cross products) |
 
 ```powershell
-python tools\nanbeige_swarm.py --tasks tasks.json --out results.json --max-waves 3 --think-budget 2200 --max-tokens 5400
+python -u tools\nanbeige_swarm.py --slots 5 --tasks tasks.json --out results.json --max-waves 3 --think-budget 2200 --max-tokens 5400
 ```
 
-## Honest Limits (Current)
+## Honest limits
 
-- Slabs have zero thickness, and storeys must stack contiguously. The global complex is the union of room prisms. It does not model wall or slab solids, so a slab-thickness void cannot appear.
-- The overlay is a trapezoidal decomposition. It is correct but not minimal: cell counts grow roughly with (plan vertices)² per level. Overlay and visibility graphs are `O(n²)` with `BigRat` predicates, which is fine for building-scale fixtures but not tuned for campus scale.
-- Egress portals are crossed through their midpoint. For open-plan (`virtual`) boundaries this is a conservative upper bound, not the true shortest path through the full opening. With clearance, the boundary is also treated as a wall with a door-width throat.
-- The default occupant sources are the room's corners at `c = 0` and the mitered free-space corners at `c > 0`. For rooms with holes, the farthest geodesic point can lie off a vertex, so the default `travel_m` there is a lower bound. Pass `egress_sources` for audited points.
-- Default stair travel assumes a single straight 7/11 flight and ignores landings and winders. Treat it as a lower bound unless `nosing_length_m` is given.
-- The steady-state thermal solver is a diagonal conductance network (no thermal mass, solar gain, airflow, or EnergyPlus calibration); `virtual` U-values are explicit air-exchange assumptions.
+- Slabs have zero thickness and storeys stack contiguously. The global complex is the union of room prisms, so wall and slab solids are not modelled and a void inside a slab cannot appear.
+- Overlays and visibility graphs are `O(n²)` with BigRat predicates: fine for buildings, not tuned for campuses. The overlay is trapezoidal, which is correct but not minimal.
+- The dense sampler reports a **lower bound** on the worst-case travel, tight to the sample pitch (exact when the farthest point is a sample, as in the analytic test). It runs by default only in rooms with holes. Corners are exact for a single exit in a convex room but can miss interior farthest points when a room has several exits; use `sampler: "all"` or explicit `egress_sources` for audited figures.
+- Open-plan crossings are exact lattice anchors, so travel converges to the true shortest crossing as the pitch shrinks but is an upper bound at any fixed pitch. At clearance c > 0 the open boundary is still crossed perpendicular to the edge at depth c on each side.
+- Clearance uses an octagon, not a disk: wall offsets fall in `[c, 1.0824c]`, so clearance is never underestimated, but off-axis corridors of width `[2c, 2.165c]` may be pinched conservatively.
+- Default stair travel is one straight 7/11 flight with no landings, a labeled lower bound unless `nosing_length_m` is given.
+- Thermal is a steady-state diagonal conductance network with no thermal mass, solar gain or airflow, and no EnergyPlus calibration. `virtual` U-values are explicit air-exchange assumptions.
+- The box backend has no plan walls, so `strata.diff/1` does not apply to it and the studio labels its gate N/A.
+- The WASM input buffer is 1 MiB per call.
