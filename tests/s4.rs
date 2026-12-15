@@ -27,7 +27,7 @@ fn continuous_certificate_proves_wide_hole_whole_room_bracket() {
     d["certificates"] = json!(true);
     let out = compile(&d, false).unwrap();
     let cert = &out["certificates"]["building_egress"];
-    assert_eq!(cert["continuous_scope"], "whole_room_exact_dyadic");
+    assert_eq!(cert["continuous_scope"], "whole_room_exact_fc");
     let cc = &cert["continuous_claims"][0];
     assert_eq!(cc["room"], "R");
     assert_eq!(cc["converged"], true);
@@ -55,12 +55,14 @@ fn continuous_certificate_proves_wide_hole_whole_room_bracket() {
     }
     assert_eq!(sum_a2, cc["room_area2_sub"].as_u64().unwrap() as i128);
 
-    // c > 0 records clearance_0_only rather than pretending
+    // L0.8: c > 0 materializes exact F_c = R (-) K and certifies whole-room continuous cover
     d["egress"] = json!({"clearance_mm": 305});
     let out305 = compile(&d, false).unwrap();
     let cert305 = &out305["certificates"]["building_egress"];
-    assert_eq!(cert305["continuous_scope"], "clearance_0_only");
-    assert_eq!(cert305["continuous_claims"], json!([]));
+    assert_eq!(cert305["continuous_scope"], "whole_room_exact_fc");
+    let cc305 = &cert305["continuous_claims"][0];
+    assert_eq!(cc305["converged"], true);
+    assert!(cc305["hi_m"].as_f64().unwrap() >= lo_m);
 }
 
 fn mixed_use_doc(wall_hr: Option<f64>, slab_hr: Option<f64>, slab_stc: Option<i64>) -> V {

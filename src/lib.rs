@@ -529,12 +529,37 @@ mod wasm {
         INPUT.with(|b| b.borrow_mut().as_mut_ptr())
     }
     #[no_mangle]
+    pub extern "C" fn input_buf(len: usize) -> *mut u8 {
+        INPUT.with(|b| {
+            let mut v = b.borrow_mut();
+            if v.len() < len {
+                v.resize(len, 0);
+            }
+            v.as_mut_ptr()
+        })
+    }
+    #[no_mangle]
+    pub extern "C" fn alloc(len: usize) -> *mut u8 {
+        if len == 0 {
+            return std::ptr::NonNull::<u8>::dangling().as_ptr();
+        }
+        let layout = std::alloc::Layout::from_size_align(len, 1).unwrap();
+        unsafe { std::alloc::alloc(layout) }
+    }
+    #[no_mangle]
+    pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+        if len == 0 || ptr.is_null() {
+            return;
+        }
+        let layout = std::alloc::Layout::from_size_align(len, 1).unwrap();
+        unsafe { std::alloc::dealloc(ptr, layout) }
+    }
+    #[no_mangle]
     pub extern "C" fn evaluate(n: usize, full: bool) -> usize {
         let s = INPUT.with(|b| {
-            super::run(
-                std::str::from_utf8(&b.borrow()[..n.min(1048576)]).unwrap_or(""),
-                full,
-            )
+            let v = b.borrow();
+            let used = n.min(v.len());
+            super::run(std::str::from_utf8(&v[..used]).unwrap_or(""), full)
         });
         let len = s.len();
         OUTPUT.with(|b| *b.borrow_mut() = s);

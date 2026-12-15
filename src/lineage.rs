@@ -138,6 +138,7 @@ fn ibc_gate(a: &V, b: &V) -> (Vec<V>, Vec<V>, Set<String>) {
         "remoteness" => "REMOTENESS",
         "travel" => "TRAVEL_OVER_LIMIT",
         "common_path" => "COMMON_PATH_OVER_LIMIT",
+        "dead_end" => "DEAD_END_OVER_LIMIT",
         "capacity" => "CAPACITY",
         _ => "THROUGH_TENANCY",
     };
@@ -147,7 +148,7 @@ fn ibc_gate(a: &V, b: &V) -> (Vec<V>, Vec<V>, Set<String>) {
         let sid = sb["storey"].as_str().unwrap_or("").to_string();
         required_b.insert(sid.clone(), sb["required_exits"].as_i64());
         let sa = storeys_a.iter().find(|x| x["storey"] == sb["storey"]);
-        for p in ["exits", "remoteness", "travel", "common_path", "capacity", "tenancy"] {
+        for p in ["exits", "remoteness", "travel", "common_path", "dead_end", "capacity", "tenancy"] {
             let vb = sb["predicates"][p].as_str().unwrap_or("na");
             if vb != "fail" && vb != "undecided" {
                 continue;

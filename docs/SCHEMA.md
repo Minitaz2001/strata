@@ -1,4 +1,4 @@
-# Strata Schema Reference (L0.7)
+# Strata Schema Reference (L0.8)
 
 All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers match `[A-Za-z0-9_.-]{1,64}` and cannot be `"OUT"`.
 
@@ -50,6 +50,7 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 | `occupiable` | `bool` (opt) | Default `true` (except `exit_enclosure` rooms, which are excluded from occupiable space). Set `false` for closets/shafts/mechanical spaces. |
 | `load_factor` / `load_factor_m2` | `number` (opt) | IBC 1004.5 area per occupant in m² (`> 0`). Parsed from its shortest decimal representation as an exact rational. |
 | `load_factor_ft2` | `number` (opt) | IBC 1004.5 area per occupant in ft² (`> 0`). Converted exactly via `1 ft² = 0.09290304 m²`. Mutually exclusive with `load_factor`. |
+| `corridor` | `bool` (opt) | Marks the room as a corridor for IBC 1020.5 dead-end pocket checks. |
 
 ### `storeys[].doors[]`
 
@@ -92,6 +93,7 @@ Presence of `code` OR any IBC room/door tag activates the `ibc` output block.
   "limits": {
     "travel_m": 60.96,
     "common_path_m": 22.86,
+    "dead_end_m": 6.096,
     "min_exits_per_storey": 2,
     "min_exit_door_clear_width_mm": 813
   },
@@ -106,7 +108,7 @@ Unknown keys inside `code`, `code.limits`, or `code.separations[]` are rejected 
 ### Opt-in top-level flags
 
 - `"scene": true` — adds `scene` (`strata.scene/1`) with floor/ceiling triangles, wall quads, 2LSB slab loops, stairs, and 0/305 mm egress polylines.
-- `"certificates": true` — adds `certificates` (`strata.certificates/1`) containing `building_egress` (and `ibc_exit_access[]` when `ibc` is active), each a `strata.travel_certificate/1` proof object (with whole-room `continuous_claims[]` for `clearance_mm == 0`) checkable by `verify/check_certificate.py`.
+- `"certificates": true` — adds `certificates` (`strata.certificates/1`) containing `building_egress` (and `ibc_exit_access[]` when `ibc` is active), each a `strata.travel_certificate/1` proof object (with whole-room `continuous_claims[]` over exact `F_c = R ⊖ K` for all `clearance_mm >= 0`) checkable by `verify/check_certificate.py`.
 - `"ifcx": true` — adds `ifcx` (`ifcx/1` ECS component graph covering building, storeys, spaces, walls, doors, 2LSB slab interfaces, and stairs); CLI `--ifcx <in.json>` outputs the `ifcx/1` document directly.
 
 All flags leave every other output key byte-identical when omitted or `false`.
@@ -120,11 +122,11 @@ All flags leave every other output key byte-identical when omitted or `false`.
 - `storeys[]`: per storey:
   - `exits[]`: distinct exits serving the storey (either an `exit_enclosure` stack discharging to a public way without re-entering the storey's exit-access area, or a discharging exterior door). Each stack counts as **one** exit regardless of how many doors open into it.
   - `exit_count`, `required_exits`, `required_exits_source`, `min_exits_accessible`, `occupant_load`, `occupant_load_complete`.
-  - `max_exit_access_travel_m`, `max_common_path_m`, `eps_bound_m`.
+  - `max_exit_access_travel_m`, `max_common_path_m`, `max_dead_end_m`, `dead_end_pockets[]`, `eps_bound_m`, `certified_continuous_travel_m` (when `"certificates": true` is active).
   - `remoteness`: exact squared integers `separation_sq_mm2`, `diagonal_sq_mm2`, factor `k` (`2` unsprinklered, `3` sprinklered), and `ok` (`k² · sep² >= diag²`).
   - `capacity`: `occupant_load`, `total_capacity_occupants`, `ok_width`, `loss_rule_applies`, `ok_loss_of_one_exit` (IBC 1005.5), `doors_below_min_width`.
   - `unreachable`, `through_tenancy`, `non_exit_exterior_doors`, `enclosure_doors_not_exits`.
-  - `predicates`: `{exits, remoteness, travel, common_path, capacity, tenancy}`, each `"pass" | "fail" | "undecided" | "na"`.
+  - `predicates`: `{exits, remoteness, travel, common_path, dead_end, capacity, tenancy}`, each `"pass" | "fail" | "undecided" | "na"`.
 - `rooms[]`: per occupiable room: `exit_access_travel_m`, `nearest_exit`, `exits_accessible`, `two_way`, `common_path_m`, `occupant_load`, `unrestricted_travel_m` (when tenancy tags are present).
 - `pass`, `failing_codes[]`, `warnings[]`, `interpretation`.
 
@@ -143,12 +145,16 @@ Integer scale `scale = 2_000_000` (1 unit = `0.5 µm`).
 | `potentials[]` | Non-negative integer dual potentials `p[v]` satisfying `|p[u] - p[v]| <= wl` on every edge and `p[x] == 0` for `x in exits`. |
 | `node_hi[]`, `node_next[]` | Certified primal upper bounds and acyclic next-hop tree toward `exits` (`null` for unreachable nodes; `0` / `null` on exits). |
 | `claims[]` | Per reachable room: `{room, storey, node, lo, hi, lo_m, hi_m, travel_m, witness}` with `lo <= p[node]` and witness edge upper-bound sum `<= hi`. |
-| `continuous_scope` | `"whole_room_exact_dyadic"` when `clearance_mm == 0`; `"clearance_0_only"` when `clearance_mm > 0`. |
-| `continuous_claims[]` | For `clearance_mm == 0`, per reachable room: `{room, storey, scale, sub_scale, outer_2x_mm, holes_2x_mm, room_area2_sub, lo, hi, lo_m, hi_m, converged, leaf_count, worst_pt_sub, leaves: [[a,b,c],...], vertices: [{pt_sub, lo, hi, witness_node, witness_wh},...]}` proved via exact dyadic longest-edge bisection over the entire room free space `F_0`. |
+| `room_regions[]` | Per room: `{room, outer_2x_mm, holes_2x_mm}` enabling standalone `F_c` obstacle checks on discrete `vis` edges and leaves. |
+| `continuous_scope` | `"whole_room_exact_fc"` for all `clearance_mm >= 0`. |
+| `continuous_claims[]` | Per reachable `F_c` component: `{room, storey, scale, coord_mode: "sub_scale" \| "rational", fc_boundary_loops, fc_area2_2x_rat, lo, hi, lo_m, hi_m, converged, leaf_count, worst_pt_..., leaves, vertices}` proved via exact branch-and-bound longest-edge bisection over exact `F_c = R ⊖ K`. |
+| `pinched_unreachable_components[]` | Disconnected `F_c` components behind `< 2c` pinches containing no reachable graph node (with exact `fc_area2_2x_rat` and `fc_boundary_loops_2x_rat`). |
+| `empty_fc_rooms[]` | Room ids whose cleared free space `F_c = R ⊖ K` is empty. |
 
-Verify independently (zero third-party dependencies):
+Verify independently (zero third-party dependencies), either standalone or cross-checked end-to-end against raw `building/1` input + IBC verdicts:
 ```powershell
 python verify/check_certificate.py compiled_output.json
+python verify/check_certificate.py compiled_output.json --input model.json
 ```
 
 ---
@@ -178,6 +184,6 @@ Invoke via CLI (`strata-l0 --diff rev_a_out.json rev_b_out.json`) or `compile({"
   - `LOST_EXTERIOR` — a room lost its exterior route (`hops -> null`).
   - `HOST_CHANGED` — ONLY when a wall belonging to an `exit_enclosure` room changed host. Non-enclosure partition re-hosts are reported under `advisory_codes`.
   - `SEPARATION_VIOLATION` — fire/STC separation status regressed (`pass` or absent -> `fail`).
-  - IBC regression flips (`pass -> fail` or `pass -> undecided`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
+  - IBC regression flips (`pass -> fail` or `pass -> undecided`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `DEAD_END_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
 - **Advisory codes (`issue_gate_blocked` stays `false`):**
   - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (failure already present in `before`), `SEPARATION_PREEXISTING_FAILURE`.

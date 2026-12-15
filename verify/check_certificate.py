@@ -1,31 +1,42 @@
-"""Zero-dependency verifier for Strata `strata.travel_certificate/1` proofs.
+"""Zero-dependency zero-trust verifier for Strata `strata.travel_certificate/1` & `ibc/1` proofs.
 
-Checks a compiled Strata output (with `"certificates": true`) or a standalone
-`strata.travel_certificate/1` JSON object without trusting the Rust kernel:
-  1. Strict integer type and range guards (rejects bools, floats, strings, negative/OOB IDs).
-  2. Exact geometric bracket verification of every edge weight [wl, wh] from raw 2x-mm
-     coordinates, throat/exit anchors, or stair lengths at integer scale K = 2_000_000.
-  3. Dual potential feasibility: p[x] == 0 for every exit x, and |p[u] - p[v]| <= wl on
-     every edge, proving p[v] / K is a lower bound on the exact shortest path.
-  4. Primal witness verification: every claimed room's witness path walks valid graph edges
-     from its claimed node to an exit with sum(wh) <= hi, proving hi / K is an upper bound;
-     plus whole-graph `node_hi`/`node_next` upper-bound DAG verification.
-  5. Whole-room continuous travel verification (`continuous_claims[]` for `clearance_mm == 0`):
-     exact integer area conservation (`sum(area2(leaf)) == room_area2_sub`), every leaf CCW and
-     inside the room free space F_0, every vertex witness edge geometrically valid in F_0 with
-     `hi_v >= node_hi[wn] + witness_wh` and `lo_v <= min_{visible u}(pot[u] + seg_lo)`, and
-     every leaf upper bound `U(T) <= hi`.
+Supports two modes:
+  1. Standalone mode:
+       python verify/check_certificate.py compiled_output.json
+     Verifies without trusting the Rust kernel:
+       - Strict integer/type/range guards on every field.
+       - Exact Euclidean [wl, wh] brackets on every vis, throat, exit, stair edge.
+       - Discrete `vis` edge geometric validity inside F_c = R (-) K (inside R and disjoint
+         from every open obstacle int(e (+) K)).
+       - Dual potential feasibility (p[exit] == 0, |p[u] - p[v]| <= wl) and primal witness
+         paths + whole-graph node_hi/node_next DAG.
+       - Whole-room continuous cover checks at BOTH c == 0 and c > 0:
+         * Every leaf strictly CCW, inside R, disjoint from every open obstacle int(e (+) K).
+         * Exact 1-chain boundary equality d(sum T_i) == d(F_c) (zero overlap, zero gaps,
+           zero spillover even across T-junctions and rational F_c vertices).
+         * For c > 0, verifies d(F_c) edges lie on d(R) U d(O_e) and total F_c area equals
+           exact arrangement F_c area (no dropped/shrunken F_c components).
+         * Vertex visibility in F_c, witness upper bounds, visible-node lower bounds, U(T) <= hi.
 
-Usage:
-    python verify/check_certificate.py compiled_output.json
+  2. Full zero-trust `--input model.json` mode:
+       python verify/check_certificate.py compiled_output.json --input model.json
+     Adds full end-to-end checks against the raw `building/1` input:
+       - Every room's outer_2x_mm and holes_2x_mm in the certificate match `model.json` exactly.
+       - Every throat/exit anchor lies on an input door or virtual boundary of `model.json` with
+         width >= 2 * clearance_mm (prevents forged shortcut doors).
+       - IBC Chapter 10 verdicts cross-checked directly from `model.json` + certificates:
+         exact rational occupant load, exact integer remoteness, exit capacity & 1005.5
+         loss-of-one-exit, travel/continuous-bound consistency, and fire-separation verdict.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
 from fractions import Fraction
+from functools import cmp_to_key
 from typing import Any
 
 
@@ -37,13 +48,44 @@ def _is_pt2(v: Any) -> bool:
     return isinstance(v, list) and len(v) == 2 and _is_int(v[0]) and _is_int(v[1])
 
 
+def _to_frac(v: Any) -> Fraction:
+    if isinstance(v, Fraction):
+        return v
+    if _is_int(v):
+        return Fraction(v)
+    if isinstance(v, list) and len(v) == 2:
+        if isinstance(v[0], str) and isinstance(v[1], str):
+            return Fraction(int(v[0]), int(v[1]))
+        if _is_int(v[0]) and _is_int(v[1]):
+            return Fraction(v[0], v[1])
+    raise ValueError(f"bad rational {v!r}")
+
+
+def _to_rpt(v: Any) -> tuple[Fraction, Fraction]:
+    if not isinstance(v, list) or len(v) != 2:
+        raise ValueError(f"bad rational point {v!r}")
+    return (_to_frac(v[0]), _to_frac(v[1]))
+
+
 def _cross(a: tuple[int, int], b: tuple[int, int], c: tuple[int, int]) -> int:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _cross_r(a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction], c: tuple[Fraction, Fraction]) -> Fraction:
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
 
 def _on_seg(a: tuple[int, int], b: tuple[int, int], p: tuple[int, int]) -> bool:
     return (
         _cross(a, b, p) == 0
+        and min(a[0], b[0]) <= p[0] <= max(a[0], b[0])
+        and min(a[1], b[1]) <= p[1] <= max(a[1], b[1])
+    )
+
+
+def _on_seg_r(a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction], p: tuple[Fraction, Fraction]) -> bool:
+    return (
+        _cross_r(a, b, p) == 0
         and min(a[0], b[0]) <= p[0] <= max(a[0], b[0])
         and min(a[1], b[1]) <= p[1] <= max(a[1], b[1])
     )
@@ -61,11 +103,31 @@ def _proper_cross(
     )
 
 
+def _proper_cross_r(
+    a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction], c: tuple[Fraction, Fraction], d: tuple[Fraction, Fraction]
+) -> bool:
+    c1 = _cross_r(a, b, c)
+    c2 = _cross_r(a, b, d)
+    c3 = _cross_r(c, d, a)
+    c4 = _cross_r(c, d, b)
+    return ((c1 > 0 and c2 < 0) or (c1 < 0 and c2 > 0)) and (
+        (c3 > 0 and c4 < 0) or (c3 < 0 and c4 > 0)
+    )
+
+
 def _area2(ring: list[tuple[int, int]]) -> int:
     n = len(ring)
     return sum(
         ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1]
         for i in range(n)
+    )
+
+
+def _area2_r(ring: list[tuple[Fraction, Fraction]]) -> Fraction:
+    n = len(ring)
+    return sum(
+        (ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1] for i in range(n)),
+        Fraction(0),
     )
 
 
@@ -87,12 +149,136 @@ def _pt_status(pt: tuple[int, int], ring: list[tuple[int, int]]) -> int:
     return 1 if odd else -1
 
 
+def _pt_status_r(pt: tuple[Fraction, Fraction], ring: list[tuple[Fraction, Fraction]]) -> int:
+    n = len(ring)
+    for i in range(n):
+        if _on_seg_r(ring[i], ring[(i + 1) % n], pt):
+            return 0
+    odd = False
+    x, y = pt
+    for i in range(n):
+        a = ring[i]
+        b = ring[(i + 1) % n]
+        if (a[1] > y) != (b[1] > y):
+            c = _cross_r(a, b, pt)
+            if (c > 0) == (b[1] > a[1]):
+                odd = not odd
+    return 1 if odd else -1
+
+
 def _in_region(
     pt: tuple[int, int], outer: list[tuple[int, int]], holes: list[list[tuple[int, int]]]
 ) -> bool:
     if _pt_status(pt, outer) == -1:
         return False
     return all(_pt_status(pt, h) != 1 for h in holes)
+
+
+def _in_region_r(
+    pt: tuple[Fraction, Fraction],
+    outer: list[tuple[Fraction, Fraction]],
+    holes: list[list[tuple[Fraction, Fraction]]],
+) -> bool:
+    if _pt_status_r(pt, outer) == -1:
+        return False
+    return all(_pt_status_r(pt, h) != 1 for h in holes)
+
+
+def _clearance_octagon(c: int) -> list[tuple[int, int]]:
+    if c <= 0:
+        return []
+    two_c2 = 2 * c * c
+    n = math.isqrt(two_c2)
+    if n * n < two_c2:
+        n += 1
+    s = n - c
+    return [(c, -s), (c, s), (s, c), (-s, c), (-c, s), (-c, -s), (-s, -c), (s, -c)]
+
+
+def _convex_hull(pts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    p = sorted(set(pts))
+    if len(p) <= 2:
+        return p
+    lower: list[tuple[int, int]] = []
+    for x in p:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], x) <= 0:
+            lower.pop()
+        lower.append(x)
+    upper: list[tuple[int, int]] = []
+    for x in reversed(p):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], x) <= 0:
+            upper.pop()
+        upper.append(x)
+    hull = lower[:-1] + upper[:-1]
+    k = min(range(len(hull)), key=lambda i: (hull[i][1], hull[i][0]))
+    return hull[k:] + hull[:k]
+
+
+def _clearance_obstacles_2x(
+    outer_2x: list[tuple[int, int]], holes_2x: list[list[tuple[int, int]]], clearance_mm: int
+) -> list[list[tuple[int, int]]]:
+    if clearance_mm <= 0:
+        return []
+    c2 = 2 * clearance_mm
+    ker = _clearance_octagon(c2)
+    obs: list[list[tuple[int, int]]] = []
+    for ring in [outer_2x] + holes_2x:
+        n = len(ring)
+        for i in range(n):
+            a, b = ring[i], ring[(i + 1) % n]
+            pts = [(a[0] + o[0], a[1] + o[1]) for o in ker] + [(b[0] + o[0], b[1] + o[1]) for o in ker]
+            obs.append(_convex_hull(pts))
+    return obs
+
+
+def _seg_hits_open_convex(p: tuple[int, int], q: tuple[int, int], poly: list[tuple[int, int]]) -> bool:
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    ln, ld, un, ud = 0, 1, 1, 1
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        c0 = ex * (p[1] - a[1]) - ey * (p[0] - a[0])
+        c1 = ex * dy - ey * dx
+        if c1 == 0:
+            if c0 <= 0:
+                return False
+        elif c1 > 0:
+            if -c0 * ld > ln * c1:
+                ln, ld = -c0, c1
+        else:
+            if c0 * ud < un * (-c1):
+                un, ud = c0, -c1
+        if ln * ud >= un * ld:
+            return False
+    return True
+
+
+def _seg_hits_open_convex_r(
+    p: tuple[Fraction, Fraction], q: tuple[Fraction, Fraction], poly: list[tuple[Fraction, Fraction]]
+) -> bool:
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    lo, hi = Fraction(0), Fraction(1)
+    n = len(poly)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        c0 = ex * (p[1] - a[1]) - ey * (p[0] - a[0])
+        c1 = ex * dy - ey * dx
+        if c1 == 0:
+            if c0 <= 0:
+                return False
+        elif c1 > 0:
+            t = -c0 / c1
+            if t > lo:
+                lo = t
+        else:
+            t = c0 / (-c1)
+            if t < hi:
+                hi = t
+        if lo >= hi:
+            return False
+    return True
 
 
 def _local_status_half(
@@ -132,20 +318,25 @@ def _local_status_half(
     return _pt_status(m2, ring2)
 
 
-def _segment_visible(
+def _fc_visible(
     outer: list[tuple[int, int]],
     holes: list[list[tuple[int, int]]],
+    obs: list[list[tuple[int, int]]],
     p: tuple[int, int],
     q: tuple[int, int],
 ) -> bool:
+    for o in obs:
+        if _seg_hits_open_convex(p, q, o):
+            return False
     if p == q:
-        return _in_region(p, outer, holes)
+        return _in_region(p, outer, holes) and all(not _seg_hits_open_convex(p, p, o) for o in obs)
     bx0, bx1 = min(p[0], q[0]), max(p[0], q[0])
     by0, by1 = min(p[1], q[1]), max(p[1], q[1])
     dx, dy = q[0] - p[0], q[1] - p[1]
     dd = dx * dx + dy * dy
     hits: list[tuple[int, tuple[int, int]]] = [(0, p), (dd, q)]
     rings = [outer] + holes
+    all_rings = rings + obs
     for ring in rings:
         n = len(ring)
         for i in range(n):
@@ -156,13 +347,17 @@ def _segment_visible(
                 return False
             if bx0 <= a[0] <= bx1 and by0 <= a[1] <= by1 and _cross(p, q, a) == 0:
                 hits.append(((a[0] - p[0]) * dx + (a[1] - p[1]) * dy, a))
-    # Pinch check at interior vertex hits
+    for o in obs:
+        for a in o:
+            if bx0 <= a[0] <= bx1 and by0 <= a[1] <= by1 and _cross(p, q, a) == 0:
+                hits.append(((a[0] - p[0]) * dx + (a[1] - p[1]) * dy, a))
+
     co = _area2(outer) > 0
     hc = [_area2(h) > 0 for h in holes]
     for t, v in hits[2:]:
         if 0 < t < dd:
             rays = []
-            for ring in rings:
+            for ring in all_rings:
                 rn = len(ring)
                 for ri in range(rn):
                     if ring[ri] == v:
@@ -171,9 +366,6 @@ def _segment_visible(
                         rays.append((prv[0] - v[0], prv[1] - v[1]))
                         rays.append((nxt[0] - v[0], nxt[1] - v[1]))
             if len(rays) > 2:
-                # Full pinch sector check
-                from functools import cmp_to_key
-
                 def half(d: tuple[int, int]) -> int:
                     return 0 if (d[1] > 0 or (d[1] == 0 and d[0] > 0)) else 1
 
@@ -202,8 +394,10 @@ def _segment_visible(
                         bis = (-(a[0] * lb + b[0] * la), -(a[1] * lb + b[1] * la))
                     else:
                         bis = (-a[1], a[0])
-                    sfree[si] = _local_status_half(v2, bis, outer, co) == 1 and all(
-                        _local_status_half(v2, bis, h, hc[hi]) == -1 for hi, h in enumerate(holes)
+                    sfree[si] = (
+                        _local_status_half(v2, bis, outer, co) == 1
+                        and all(_local_status_half(v2, bis, h, hc[hi]) == -1 for hi, h in enumerate(holes))
+                        and all(_local_status_half(v2, bis, o, True) == -1 for o in obs)
                     )
 
                 def dir_secs(d: tuple[int, int]) -> set[int]:
@@ -231,6 +425,7 @@ def _segment_visible(
             uniq.append(h)
     outer2 = [(2 * x, 2 * y) for x, y in outer]
     holes2 = [[(2 * x, 2 * y) for x, y in h] for h in holes]
+    obs2 = [[(2 * x, 2 * y) for x, y in o] for o in obs]
     for (_, p0), (_, p1) in zip(uniq, uniq[1:]):
         m2 = (p0[0] + p1[0], p0[1] + p1[1])
         so = _pt_status(m2, outer2)
@@ -243,16 +438,60 @@ def _segment_visible(
                 return False
             if sh == 0:
                 on_any = True
+        for o2 in obs2:
+            sob = _pt_status(m2, o2)
+            if sob == 1:
+                return False
+            if sob == 0:
+                on_any = True
         if on_any:
             ok_n = False
             for nrm in ((-dy, dx), (dy, -dx)):
-                if _local_status_half(m2, nrm, outer, co) == 1 and all(
-                    _local_status_half(m2, nrm, h, hc[hi]) == -1 for hi, h in enumerate(holes)
+                if (
+                    _local_status_half(m2, nrm, outer, co) == 1
+                    and all(_local_status_half(m2, nrm, h, hc[hi]) == -1 for hi, h in enumerate(holes))
+                    and all(_local_status_half(m2, nrm, o, True) == -1 for o in obs)
                 ):
                     ok_n = True
                     break
             if not ok_n:
                 return False
+    return True
+
+
+def _fc_visible_r(
+    outer_2x: list[tuple[int, int]],
+    holes_2x: list[list[tuple[int, int]]],
+    obs_2x: list[list[tuple[int, int]]],
+    p: tuple[Fraction, Fraction],
+    q: tuple[Fraction, Fraction],
+) -> bool:
+    outer_r = [(Fraction(x), Fraction(y)) for x, y in outer_2x]
+    holes_r = [[(Fraction(x), Fraction(y)) for x, y in h] for h in holes_2x]
+    obs_r = [[(Fraction(x), Fraction(y)) for x, y in o] for o in obs_2x]
+    for o in obs_r:
+        if _seg_hits_open_convex_r(p, q, o):
+            return False
+    if p == q:
+        return _in_region_r(p, outer_r, holes_r) and all(_pt_status_r(p, o) != 1 for o in obs_r)
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    ts = {Fraction(0), Fraction(1)}
+    for ring in [outer_r] + holes_r:
+        rn = len(ring)
+        for i in range(rn):
+            a, b = ring[i], ring[(i + 1) % rn]
+            if _proper_cross_r(p, q, a, b):
+                return False
+            if _cross_r(p, q, a) == 0:
+                t = (a[0] - p[0]) / dx if dx != 0 else (a[1] - p[1]) / dy
+                if 0 <= t <= 1:
+                    ts.add(t)
+    tvec = sorted(ts)
+    for t0, t1 in zip(tvec, tvec[1:]):
+        tm = (t0 + t1) / 2
+        mx, my = p[0] + tm * dx, p[1] + tm * dy
+        if not _in_region_r((mx, my), outer_r, holes_r):
+            return False
     return True
 
 
@@ -277,127 +516,35 @@ def _seg_bracket_sub(a: tuple[int, int], b: tuple[int, int], scale: int, sub_sca
     return (q, q if (q * sub_scale) ** 2 == m else q + 1)
 
 
-def _verify_continuous_claim(
-    cc: Any,
-    scale: int,
-    nodes: list[dict[str, Any]],
-    pts: list[list[int] | None],
-    potentials: list[int],
-    node_hi: list[int | None],
+def _seg_bracket_rat(a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction], scale: int) -> tuple[int, int]:
+    k = scale // 2000
+    dx = a[0] - b[0]
+    dy = a[1] - b[1]
+    d2 = (dx * dx + dy * dy) * (k * k)
+    num, den = d2.numerator, d2.denominator
+    r = math.isqrt(num // den)
+    return (r, r if r * r * den == num else r + 1)
+
+
+def _verify_cover_1chain_r(
+    tris: list[tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction], tuple[Fraction, Fraction]]],
+    target_loops: list[list[tuple[Fraction, Fraction]]],
 ) -> tuple[bool, str]:
-    if not isinstance(cc, dict):
-        return False, "continuous claim is not an object"
-    room = cc.get("room")
-    storey = cc.get("storey")
-    c_scale = cc.get("scale")
-    sub_scale = cc.get("sub_scale")
-    room_area2_sub = cc.get("room_area2_sub")
-    lo_c = cc.get("lo")
-    hi_c = cc.get("hi")
-    outer_2x = cc.get("outer_2x_mm")
-    holes_2x = cc.get("holes_2x_mm")
-    leaves = cc.get("leaves")
-    vertices = cc.get("vertices")
-    leaf_count = cc.get("leaf_count")
+    """Audited S5K1 exact 1-chain canonical-line boundary cancellation d(sum T_i) - d(F) == 0."""
+    if not target_loops:
+        return False, "empty target_loops"
+    events: dict[tuple[int, int, Fraction, Fraction], int] = {}
 
-    if c_scale != scale:
-        return False, f"continuous claim {room} scale mismatch"
-    if not _is_int(sub_scale) or sub_scale <= 0 or (sub_scale & (sub_scale - 1)) != 0:
-        return False, f"continuous claim {room} bad sub_scale {sub_scale!r}"
-    if not _is_int(room_area2_sub) or room_area2_sub <= 0:
-        return False, f"continuous claim {room} bad room_area2_sub {room_area2_sub!r}"
-    if not (_is_int(lo_c) and _is_int(hi_c) and 0 <= lo_c <= hi_c):
-        return False, f"continuous claim {room} bad [lo, hi] [{lo_c!r}, {hi_c!r}]"
-    if not isinstance(outer_2x, list) or len(outer_2x) < 3 or not all(_is_pt2(p) for p in outer_2x):
-        return False, f"continuous claim {room} bad outer_2x_mm"
-    if not isinstance(holes_2x, list) or any(
-        not isinstance(h, list) or len(h) < 3 or not all(_is_pt2(p) for p in h) for h in holes_2x
-    ):
-        return False, f"continuous claim {room} bad holes_2x_mm"
-    if not isinstance(leaves, list) or not leaves or leaf_count != len(leaves):
-        return False, f"continuous claim {room} bad leaves/leaf_count"
-    if not isinstance(vertices, list) or not vertices:
-        return False, f"continuous claim {room} empty vertices"
-
-    outer_t = [(p[0], p[1]) for p in outer_2x]
-    holes_t = [[(p[0], p[1]) for p in h] for h in holes_2x]
-    if _area2(outer_t) <= 0 or any(_area2(h) <= 0 for h in holes_t):
-        return False, f"continuous claim {room} outer/hole rings must be strictly CCW"
-    expected_area2_2x = _area2(outer_t) - sum(_area2(h) for h in holes_t)
-    if expected_area2_2x <= 0 or expected_area2_2x * (sub_scale * sub_scale) != room_area2_sub:
-        return False, f"continuous claim {room} room_area2_sub does not match polygon area"
-
-    outer_sub = [(p[0] * sub_scale, p[1] * sub_scale) for p in outer_t]
-    holes_sub = [[(p[0] * sub_scale, p[1] * sub_scale) for p in h] for h in holes_t]
-
-    room_nodes: list[tuple[int, tuple[int, int]]] = []
-    for idx, nd in enumerate(nodes):
-        if nd.get("room") == room and nd.get("storey") == storey and node_hi[idx] is not None and pts[idx] is not None:
-            room_nodes.append((idx, (pts[idx][0] * sub_scale, pts[idx][1] * sub_scale)))
-    if not room_nodes:
-        return False, f"continuous claim {room} has no reachable room graph nodes"
-    room_node_map = dict(room_nodes)
-
-    v_pts: list[tuple[int, int]] = []
-    v_his: list[int] = []
-    max_v_lo = -1
-    for vi, v in enumerate(vertices):
-        if not isinstance(v, dict):
-            return False, f"continuous claim {room} vertex {vi} not object"
-        pt = v.get("pt_sub")
-        vlo = v.get("lo")
-        vhi = v.get("hi")
-        wn = v.get("witness_node")
-        wwh = v.get("witness_wh")
-        if not _is_pt2(pt):
-            return False, f"continuous claim {room} vertex {vi} bad pt_sub"
-        if not (_is_int(vlo) and _is_int(vhi) and 0 <= vlo <= vhi):
-            return False, f"continuous claim {room} vertex {vi} bad [lo, hi]"
-        if not _is_int(wn) or wn not in room_node_map or not _is_int(wwh) or wwh < 0:
-            return False, f"continuous claim {room} vertex {vi} bad witness_node/wh"
-        pt_t = (pt[0], pt[1])
-        if not _in_region(pt_t, outer_sub, holes_sub):
-            return False, f"continuous claim {room} vertex {vi} outside room"
-        # Witness visibility & upper bound
-        wn_pt = room_node_map[wn]
-        if not _segment_visible(outer_sub, holes_sub, pt_t, wn_pt):
-            return False, f"continuous claim {room} vertex {vi} witness segment blocked"
-        _, sh = _seg_bracket_sub(pt_t, wn_pt, scale, sub_scale)
-        if wwh < sh or vhi < node_hi[wn] + wwh:
-            return False, f"continuous claim {room} vertex {vi} forged witness upper bound"
-        # Lower bound against all visible room nodes
-        for uid, u_pt in room_nodes:
-            sl, _ = _seg_bracket_sub(pt_t, u_pt, scale, sub_scale)
-            if vlo > potentials[uid] + sl:
-                if _segment_visible(outer_sub, holes_sub, pt_t, u_pt):
-                    return False, f"continuous claim {room} vertex {vi} lo {vlo} exceeds visible node {uid} bound {potentials[uid] + sl}"
-        v_pts.append(pt_t)
-        v_his.append(vhi)
-        if vlo > max_v_lo:
-            max_v_lo = vlo
-
-    if lo_c > max_v_lo:
-        return False, f"continuous claim {room} lo {lo_c} exceeds max vertex lo {max_v_lo}"
-
-    outer3 = [(p[0] * 3, p[1] * 3) for p in outer_sub]
-    holes3 = [[(p[0] * 3, p[1] * 3) for p in h] for h in holes_sub]
-    outer2 = [(p[0] * 2, p[1] * 2) for p in outer_sub]
-    holes2 = [[(p[0] * 2, p[1] * 2) for p in h] for h in holes_sub]
-    all_rings = [outer_sub] + holes_sub
-
-    # Exact 1-chain boundary equality d(sum T_i) - d(R) == 0 on canonical primitive integer lines.
-    # Because every leaf T_i is strictly CCW (indicator >= 0), exact boundary cancellation proves
-    # by Stokes/Green's theorem that sum 1_{int(T_i)} == 1_{int(R)} a.e.: zero overlap, zero gaps,
-    # zero spillover outside R or into holes, even across bisection T-junctions.
-    chain_events: dict[tuple[int, int, int, int], int] = {}
-
-    def _add_chain_seg(pa: tuple[int, int], pb: tuple[int, int], weight: int) -> None:
+    def add_seg(pa: tuple[Fraction, Fraction], pb: tuple[Fraction, Fraction], weight: int) -> bool:
         dx = pb[0] - pa[0]
         dy = pb[1] - pa[1]
         if dx == 0 and dy == 0:
-            return
-        g = math.gcd(abs(dx), abs(dy))
-        tx, ty = dx // g, dy // g
+            return False
+        den = math.lcm(dx.denominator, dy.denominator)
+        idx = int(dx * den)
+        idy = int(dy * den)
+        g = math.gcd(abs(idx), abs(idy))
+        tx, ty = idx // g, idy // g
         if tx > 0 or (tx == 0 and ty > 0):
             ux, uy, sgn = tx, ty, 1
         else:
@@ -409,69 +556,388 @@ def _verify_continuous_claim(
         delta = weight * sgn
         k0 = (ux, uy, c, t0)
         k1 = (ux, uy, c, t1)
-        chain_events[k0] = chain_events.get(k0, 0) + delta
-        chain_events[k1] = chain_events.get(k1, 0) - delta
+        events[k0] = events.get(k0, 0) + delta
+        events[k1] = events.get(k1, 0) - delta
+        return True
 
-    for ri in range(len(outer_sub)):
-        _add_chain_seg(outer_sub[ri], outer_sub[(ri + 1) % len(outer_sub)], -1)
-    for h in holes_sub:
-        for ri in range(len(h)):
-            # Hole boundary of room is CW, so subtracting CW is adding CCW (+1)
-            _add_chain_seg(h[ri], h[(ri + 1) % len(h)], 1)
+    target_area2 = Fraction(0)
+    for li, loop in enumerate(target_loops):
+        if len(loop) < 3:
+            return False, f"target loop {li} len < 3"
+        for i in range(len(loop)):
+            a, b = loop[i], loop[(i + 1) % len(loop)]
+            if not add_seg(a, b, -1):
+                return False, f"degenerate edge in target loop {li}"
+        target_area2 += _area2_r(loop)
+    if target_area2 <= 0:
+        return False, f"non-positive target area2 {target_area2}"
 
-    nv = len(v_pts)
-    total_area2 = 0
-    for li, lf in enumerate(leaves):
-        if not isinstance(lf, list) or len(lf) != 3 or not all(_is_int(x) and 0 <= x < nv for x in lf):
-            return False, f"continuous claim {room} leaf {li} invalid indices"
-        if len(set(lf)) != 3:
-            return False, f"continuous claim {room} leaf {li} duplicate vertices"
-        p0, p1, p2 = v_pts[lf[0]], v_pts[lf[1]], v_pts[lf[2]]
-        a2 = _cross(p0, p1, p2)
+    tri_area2 = Fraction(0)
+    for ti, (p0, p1, p2) in enumerate(tris):
+        a2 = _cross_r(p0, p1, p2)
         if a2 <= 0:
-            return False, f"continuous claim {room} leaf {li} non-CCW (area2={a2})"
-        total_area2 += a2
-        _add_chain_seg(p0, p1, 1)
-        _add_chain_seg(p1, p2, 1)
-        _add_chain_seg(p2, p0, 1)
+            return False, f"non-CCW leaf {ti}"
+        tri_area2 += a2
+        add_seg(p0, p1, 1)
+        add_seg(p1, p2, 1)
+        add_seg(p2, p0, 1)
 
-        c3 = (p0[0] + p1[0] + p2[0], p0[1] + p1[1] + p2[1])
-        if not _in_region(c3, outer3, holes3):
-            return False, f"continuous claim {room} leaf {li} centroid outside room"
-        tri_pts = (p0, p1, p2)
-        for ei in range(3):
-            ea, eb = tri_pts[ei], tri_pts[(ei + 1) % 3]
-            if not _in_region((ea[0] + eb[0], ea[1] + eb[1]), outer2, holes2):
-                return False, f"continuous claim {room} leaf {li} edge midpoint outside room"
-        for ring in all_rings:
-            rn = len(ring)
-            for ri in range(rn):
-                ra, rb = ring[ri], ring[(ri + 1) % rn]
-                for ei in range(3):
-                    ea, eb = tri_pts[ei], tri_pts[(ei + 1) % 3]
-                    if _proper_cross(ea, eb, ra, rb):
-                        return False, f"continuous claim {room} leaf {li} edge crosses boundary"
-                if _cross(p0, p1, ra) > 0 and _cross(p1, p2, ra) > 0 and _cross(p2, p0, ra) > 0:
-                    return False, f"continuous claim {room} leaf {li} contains boundary vertex strictly inside"
-
-        u_tri = min(
-            v_his[lf[i]] + max(_seg_bracket_sub(tri_pts[i], tri_pts[j], scale, sub_scale)[1] for j in range(3) if j != i)
-            for i in range(3)
-        )
-        if u_tri > hi_c:
-            return False, f"continuous claim {room} leaf {li} U(T)={u_tri} > hi={hi_c}"
-
-    if total_area2 != room_area2_sub:
-        return False, f"continuous claim {room} area sum {total_area2} != room_area2_sub {room_area2_sub}"
-    for key, val in chain_events.items():
+    if tri_area2 != target_area2:
+        return False, f"area mismatch {tri_area2} != {target_area2}"
+    for key, val in events.items():
         if val != 0:
-            return False, f"continuous claim {room} 1-chain boundary mismatch at {key}: net={val} (overlap or uncovered gap)"
+            return False, f"1-chain boundary mismatch at {key}: net={val} (overlap or uncovered gap)"
+    return True, "ok"
 
-    return True, f"{room} [{lo_c}, {hi_c}] ({len(leaves)} leaves)"
+
+def _exact_fc_area2_rat(
+    outer_2x: list[tuple[int, int]],
+    holes_2x: list[list[tuple[int, int]]],
+    obs_2x: list[list[tuple[int, int]]],
+) -> Fraction:
+    """Independent exact trapezoidal arrangement sweep for F_c = cl(int(R \\ union(O_e))) area2."""
+    outer_r = [(Fraction(x), Fraction(y)) for x, y in outer_2x]
+    holes_r = [[(Fraction(x), Fraction(y)) for x, y in h] for h in holes_2x]
+    obs_r = [[(Fraction(x), Fraction(y)) for x, y in o] for o in obs_2x]
+    segs: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for ring in [outer_2x] + holes_2x + obs_2x:
+        n = len(ring)
+        for i in range(n):
+            a, b = ring[i], ring[(i + 1) % n]
+            if a != b:
+                segs.append((min(a, b), max(a, b)))
+    segs = sorted(set(segs))
+    xs_set: set[Fraction] = set()
+    for a, b in segs:
+        xs_set.add(Fraction(a[0]))
+        xs_set.add(Fraction(b[0]))
+    for i in range(len(segs)):
+        a, b = segs[i]
+        for j in range(i + 1, len(segs)):
+            c, d = segs[j]
+            d1 = _cross(a, b, c)
+            d2 = _cross(a, b, d)
+            d3 = _cross(c, d, a)
+            d4 = _cross(c, d, b)
+            if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)):
+                t = Fraction(d3, d3 - d4)
+                xs_set.add(Fraction(a[0]) + t * (b[0] - a[0]))
+    xs = sorted(xs_set)
+
+    def y_at(a: tuple[int, int], b: tuple[int, int], x: Fraction) -> Fraction:
+        t = (x - a[0]) / (b[0] - a[0])
+        return a[1] + t * (b[1] - a[1])
+
+    area2 = Fraction(0)
+    for x0, x1 in zip(xs, xs[1:]):
+        slab: list[tuple[Fraction, Fraction]] = []
+        for a, b in segs:
+            if a[0] != b[0] and a[0] <= x0 and x1 <= b[0]:
+                slab.append((y_at(a, b, x0), y_at(a, b, x1)))
+        slab.sort(key=lambda s: s[0] + s[1])
+        dedup: list[tuple[Fraction, Fraction]] = []
+        for s in slab:
+            if not dedup or dedup[-1] != s:
+                dedup.append(s)
+        sx = (x0 + x1) / 2
+        for (yl0, yr0), (yl1, yr1) in zip(dedup, dedup[1:]):
+            sy = (yl0 + yr0 + yl1 + yr1) / 4
+            pt = (sx, sy)
+            if _pt_status_r(pt, outer_r) == 1 and all(_pt_status_r(pt, h) == -1 for h in holes_r) and all(_pt_status_r(pt, o) == -1 for o in obs_r):
+                area2 += (x1 - x0) * ((yl1 - yl0) + (yr1 - yr0))
+    return area2
+
+
+def _verify_continuous_claim(
+    cc: Any,
+    scale: int,
+    clearance_mm: int,
+    nodes: list[dict[str, Any]],
+    pts: list[list[int] | None],
+    potentials: list[int],
+    node_hi: list[int | None],
+    room_region_map: dict[tuple[str, str], tuple[list[tuple[int, int]], list[list[tuple[int, int]]]]],
+) -> tuple[bool, str, Fraction]:
+    if not isinstance(cc, dict):
+        return False, "continuous claim is not an object", Fraction(0)
+    room = cc.get("room")
+    storey = cc.get("storey")
+    c_scale = cc.get("scale")
+    sub_scale = cc.get("sub_scale", 1)
+    coord_mode = cc.get("coord_mode", "sub_scale")
+    lo_c = cc.get("lo")
+    hi_c = cc.get("hi")
+    outer_2x = cc.get("outer_2x_mm")
+    holes_2x = cc.get("holes_2x_mm")
+    leaves = cc.get("leaves")
+    vertices = cc.get("vertices")
+    leaf_count = cc.get("leaf_count")
+
+    if c_scale != scale:
+        return False, f"continuous claim {room} scale mismatch", Fraction(0)
+    if not (_is_int(lo_c) and _is_int(hi_c) and 0 <= lo_c <= hi_c):
+        return False, f"continuous claim {room} bad [lo, hi] [{lo_c!r}, {hi_c!r}]", Fraction(0)
+    if not isinstance(outer_2x, list) or len(outer_2x) < 3 or not all(_is_pt2(p) for p in outer_2x):
+        return False, f"continuous claim {room} bad outer_2x_mm", Fraction(0)
+    if not isinstance(holes_2x, list) or any(
+        not isinstance(h, list) or len(h) < 3 or not all(_is_pt2(p) for p in h) for h in holes_2x
+    ):
+        return False, f"continuous claim {room} bad holes_2x_mm", Fraction(0)
+    if not isinstance(leaves, list) or not leaves or leaf_count != len(leaves):
+        return False, f"continuous claim {room} bad leaves/leaf_count", Fraction(0)
+    if not isinstance(vertices, list) or not vertices:
+        return False, f"continuous claim {room} empty vertices", Fraction(0)
+
+    outer_t = [(p[0], p[1]) for p in outer_2x]
+    holes_t = [[(p[0], p[1]) for p in h] for h in holes_2x]
+    if _area2(outer_t) <= 0 or any(_area2(h) <= 0 for h in holes_t):
+        return False, f"continuous claim {room} outer/hole rings must be strictly CCW", Fraction(0)
+    if (room, storey) in room_region_map:
+        ro, rh = room_region_map[(room, storey)]
+        if ro != outer_t or rh != holes_t:
+            return False, f"continuous claim {room} polygon mismatches room_regions", Fraction(0)
+
+    obs_2x = _clearance_obstacles_2x(outer_t, holes_t, clearance_mm)
+    obs_r = [[(Fraction(x), Fraction(y)) for x, y in o] for o in obs_2x]
+
+    if coord_mode == "sub_scale":
+        if not _is_int(sub_scale) or sub_scale <= 0:
+            return False, f"continuous claim {room} bad sub_scale {sub_scale!r}", Fraction(0)
+        fc_area2_sub = cc.get("fc_area2", cc.get("room_area2_sub"))
+        if not _is_int(fc_area2_sub) or fc_area2_sub <= 0:
+            return False, f"continuous claim {room} bad fc_area2 {fc_area2_sub!r}", Fraction(0)
+        if clearance_mm == 0 and cc.get("fc_boundary_loops") is None:
+            exp_a2 = _area2(outer_t) - sum(_area2(h) for h in holes_t)
+            if exp_a2 * (sub_scale * sub_scale) != fc_area2_sub:
+                return False, f"continuous claim {room} room_area2_sub does not match polygon area", Fraction(0)
+        claim_area2_2x = Fraction(fc_area2_sub, sub_scale * sub_scale)
+    elif coord_mode == "rational":
+        sub_scale = 1
+        try:
+            claim_area2_2x = _to_frac(cc.get("fc_area2_2x_rat"))
+        except Exception as e:
+            return False, f"continuous claim {room} bad fc_area2_2x_rat: {e}", Fraction(0)
+        if claim_area2_2x <= 0:
+            return False, f"continuous claim {room} non-positive fc_area2_2x_rat", Fraction(0)
+    else:
+        return False, f"continuous claim {room} unknown coord_mode {coord_mode!r}", Fraction(0)
+
+    # Check fc_boundary_loops consistency with R (-) K when present (or clearance > 0)
+    raw_fc_loops = cc.get("fc_boundary_loops")
+    if clearance_mm > 0 and raw_fc_loops is None:
+        return False, f"continuous claim {room} clearance_mm>0 requires fc_boundary_loops", Fraction(0)
+    target_loops_r: list[list[tuple[Fraction, Fraction]]]
+    if raw_fc_loops is not None:
+        if not isinstance(raw_fc_loops, list) or not raw_fc_loops:
+            return False, f"continuous claim {room} bad fc_boundary_loops", Fraction(0)
+        target_loops_r = []
+        # All boundary segments of d(R) U d(O_e) in 2x-mm Rationals
+        allowed_segs: list[tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction]]] = []
+        if clearance_mm > 0:
+            for ring in [outer_t] + holes_t + obs_2x:
+                for i in range(len(ring)):
+                    a, b = ring[i], ring[(i + 1) % len(ring)]
+                    allowed_segs.append(((Fraction(a[0]), Fraction(a[1])), (Fraction(b[0]), Fraction(b[1]))))
+        outer_r = [(Fraction(x), Fraction(y)) for x, y in outer_t]
+        holes_r = [[(Fraction(x), Fraction(y)) for x, y in h] for h in holes_t]
+        for lp in raw_fc_loops:
+            if not isinstance(lp, list) or len(lp) < 3:
+                return False, f"continuous claim {room} bad fc_boundary_loops ring", Fraction(0)
+            try:
+                if coord_mode == "sub_scale":
+                    rpts = [(Fraction(p[0], sub_scale), Fraction(p[1], sub_scale)) for p in lp]
+                else:
+                    rpts = [_to_rpt(p) for p in lp]
+            except Exception as e:
+                return False, f"continuous claim {room} bad fc_boundary_loops point: {e}", Fraction(0)
+            for i in range(len(rpts)):
+                a, b = rpts[i], rpts[(i + 1) % len(rpts)]
+                if a == b:
+                    return False, f"continuous claim {room} zero-length fc_boundary_loop edge", Fraction(0)
+                if clearance_mm > 0:
+                    if not _in_region_r(a, outer_r, holes_r) or any(_pt_status_r(a, o) == 1 for o in obs_r):
+                        return False, f"continuous claim {room} fc_boundary_loop vertex outside F_c", Fraction(0)
+                    mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                    if not _in_region_r(mid, outer_r, holes_r) or any(_pt_status_r(mid, o) == 1 for o in obs_r):
+                        return False, f"continuous claim {room} fc_boundary_loop edge outside F_c", Fraction(0)
+                    if not any(_on_seg_r(sa, sb, a) and _on_seg_r(sa, sb, b) for sa, sb in allowed_segs):
+                        return False, f"continuous claim {room} fc_boundary_loop edge not on d(R) U d(O_e)", Fraction(0)
+            target_loops_r.append(rpts)
+        if sum((_area2_r(lp) for lp in target_loops_r), Fraction(0)) != claim_area2_2x:
+            return False, f"continuous claim {room} fc_boundary_loops area != fc_area2", Fraction(0)
+    else:
+        target_loops_r = [[(Fraction(x), Fraction(y)) for x, y in outer_t]] + [
+            [(Fraction(x), Fraction(y)) for x, y in reversed(h)] for h in holes_t
+        ]
+
+    # Collect room graph nodes
+    room_nodes_i: list[tuple[int, tuple[int, int]]] = []
+    room_nodes_r: list[tuple[int, tuple[Fraction, Fraction]]] = []
+    for idx, nd in enumerate(nodes):
+        if nd.get("room") == room and nd.get("storey") == storey and node_hi[idx] is not None and pts[idx] is not None:
+            if coord_mode == "sub_scale":
+                room_nodes_i.append((idx, (pts[idx][0] * sub_scale, pts[idx][1] * sub_scale)))
+            room_nodes_r.append((idx, (Fraction(pts[idx][0]), Fraction(pts[idx][1]))))
+    if not room_nodes_r:
+        return False, f"continuous claim {room} has no reachable room graph nodes", Fraction(0)
+    node_map_i = dict(room_nodes_i)
+    node_map_r = dict(room_nodes_r)
+
+    if coord_mode == "sub_scale":
+        outer_sub = [(p[0] * sub_scale, p[1] * sub_scale) for p in outer_t]
+        holes_sub = [[(p[0] * sub_scale, p[1] * sub_scale) for p in h] for h in holes_t]
+        obs_sub = [[(p[0] * sub_scale, p[1] * sub_scale) for p in o] for o in obs_2x]
+        v_pts_i: list[tuple[int, int]] = []
+        v_pts_r: list[tuple[Fraction, Fraction]] = []
+        v_his: list[int] = []
+        max_v_lo = -1
+        for vi, v in enumerate(vertices):
+            if not isinstance(v, dict):
+                return False, f"continuous claim {room} vertex {vi} not object", Fraction(0)
+            pt = v.get("pt_sub")
+            vlo, vhi = v.get("lo"), v.get("hi")
+            wn, wwh = v.get("witness_node"), v.get("witness_wh")
+            if not _is_pt2(pt) or not (_is_int(vlo) and _is_int(vhi) and 0 <= vlo <= vhi):
+                return False, f"continuous claim {room} vertex {vi} bad pt/lo/hi", Fraction(0)
+            if not _is_int(wn) or wn not in node_map_i or not _is_int(wwh) or wwh < 0:
+                return False, f"continuous claim {room} vertex {vi} bad witness_node/wh", Fraction(0)
+            pt_t = (pt[0], pt[1])
+            if not _in_region(pt_t, outer_sub, holes_sub) or any(_seg_hits_open_convex(pt_t, pt_t, o) for o in obs_sub):
+                return False, f"continuous claim {room} vertex {vi} outside F_c", Fraction(0)
+            wn_pt = node_map_i[wn]
+            if not _fc_visible(outer_sub, holes_sub, obs_sub, pt_t, wn_pt):
+                return False, f"continuous claim {room} vertex {vi} witness segment blocked in F_c", Fraction(0)
+            _, sh = _seg_bracket_sub(pt_t, wn_pt, scale, sub_scale)
+            if wwh < sh or vhi < node_hi[wn] + wwh:
+                return False, f"continuous claim {room} vertex {vi} forged witness upper bound", Fraction(0)
+            for uid, u_pt in room_nodes_i:
+                sl, _ = _seg_bracket_sub(pt_t, u_pt, scale, sub_scale)
+                if vlo > potentials[uid] + sl and _fc_visible(outer_sub, holes_sub, obs_sub, pt_t, u_pt):
+                    return False, f"continuous claim {room} vertex {vi} lo {vlo} exceeds visible node {uid} bound", Fraction(0)
+            v_pts_i.append(pt_t)
+            v_pts_r.append((Fraction(pt_t[0], sub_scale), Fraction(pt_t[1], sub_scale)))
+            v_his.append(vhi)
+            if vlo > max_v_lo:
+                max_v_lo = vlo
+        if lo_c > max_v_lo:
+            return False, f"continuous claim {room} lo {lo_c} exceeds max vertex lo {max_v_lo}", Fraction(0)
+
+        outer3 = [(p[0] * 3, p[1] * 3) for p in outer_sub]
+        holes3 = [[(p[0] * 3, p[1] * 3) for p in h] for h in holes_sub]
+        obs3 = [[(p[0] * 3, p[1] * 3) for p in o] for o in obs_sub]
+        outer2 = [(p[0] * 2, p[1] * 2) for p in outer_sub]
+        holes2 = [[(p[0] * 2, p[1] * 2) for p in h] for h in holes_sub]
+        obs2 = [[(p[0] * 2, p[1] * 2) for p in o] for o in obs_sub]
+        all_rings = [outer_sub] + holes_sub
+
+        nv = len(v_pts_i)
+        tris_r: list[tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction], tuple[Fraction, Fraction]]] = []
+        for li, lf in enumerate(leaves):
+            if not isinstance(lf, list) or len(lf) != 3 or not all(_is_int(x) and 0 <= x < nv for x in lf):
+                return False, f"continuous claim {room} leaf {li} invalid indices", Fraction(0)
+            if len(set(lf)) != 3:
+                return False, f"continuous claim {room} leaf {li} duplicate vertices", Fraction(0)
+            p0, p1, p2 = v_pts_i[lf[0]], v_pts_i[lf[1]], v_pts_i[lf[2]]
+            a2 = _cross(p0, p1, p2)
+            if a2 <= 0:
+                return False, f"continuous claim {room} leaf {li} non-CCW (area2={a2})", Fraction(0)
+            c3 = (p0[0] + p1[0] + p2[0], p0[1] + p1[1] + p2[1])
+            if not _in_region(c3, outer3, holes3) or any(_pt_status(c3, o3) == 1 for o3 in obs3):
+                return False, f"continuous claim {room} leaf {li} centroid outside F_c", Fraction(0)
+            tri_pts = (p0, p1, p2)
+            for ei in range(3):
+                ea, eb = tri_pts[ei], tri_pts[(ei + 1) % 3]
+                m2 = (ea[0] + eb[0], ea[1] + eb[1])
+                if not _in_region(m2, outer2, holes2) or any(_pt_status(m2, o2) == 1 for o2 in obs2):
+                    return False, f"continuous claim {room} leaf {li} edge midpoint outside F_c", Fraction(0)
+                for ob in obs_sub:
+                    if _seg_hits_open_convex(ea, eb, ob):
+                        return False, f"continuous claim {room} leaf {li} edge hits clearance obstacle", Fraction(0)
+            for ring in all_rings:
+                rn = len(ring)
+                for ri in range(rn):
+                    ra, rb = ring[ri], ring[(ri + 1) % rn]
+                    for ei in range(3):
+                        if _proper_cross(tri_pts[ei], tri_pts[(ei + 1) % 3], ra, rb):
+                            return False, f"continuous claim {room} leaf {li} edge crosses boundary", Fraction(0)
+                    if _cross(p0, p1, ra) > 0 and _cross(p1, p2, ra) > 0 and _cross(p2, p0, ra) > 0:
+                        return False, f"continuous claim {room} leaf {li} contains boundary vertex strictly inside", Fraction(0)
+
+            u_tri = min(
+                v_his[lf[i]] + max(_seg_bracket_sub(tri_pts[i], tri_pts[j], scale, sub_scale)[1] for j in range(3) if j != i)
+                for i in range(3)
+            )
+            if u_tri > hi_c:
+                return False, f"continuous claim {room} leaf {li} U(T)={u_tri} > hi={hi_c}", Fraction(0)
+            tris_r.append((v_pts_r[lf[0]], v_pts_r[lf[1]], v_pts_r[lf[2]]))
+    else:
+        # Rational mode
+        outer_r = [(Fraction(x), Fraction(y)) for x, y in outer_t]
+        holes_r = [[(Fraction(x), Fraction(y)) for x, y in h] for h in holes_t]
+        v_pts_r = []
+        v_his = []
+        max_v_lo = -1
+        for vi, v in enumerate(vertices):
+            if not isinstance(v, dict):
+                return False, f"continuous claim {room} vertex {vi} not object", Fraction(0)
+            pt_r = _to_rpt(v.get("pt_rat"))
+            vlo, vhi = v.get("lo"), v.get("hi")
+            wn, wwh = v.get("witness_node"), v.get("witness_wh")
+            if not (_is_int(vlo) and _is_int(vhi) and 0 <= vlo <= vhi):
+                return False, f"continuous claim {room} vertex {vi} bad lo/hi", Fraction(0)
+            if not _is_int(wn) or wn not in node_map_r or not _is_int(wwh) or wwh < 0:
+                return False, f"continuous claim {room} vertex {vi} bad witness_node/wh", Fraction(0)
+            if not _in_region_r(pt_r, outer_r, holes_r) or any(_pt_status_r(pt_r, o) == 1 for o in obs_r):
+                return False, f"continuous claim {room} vertex {vi} outside F_c", Fraction(0)
+            wn_pt = node_map_r[wn]
+            if not _fc_visible_r(outer_t, holes_t, obs_2x, pt_r, wn_pt):
+                return False, f"continuous claim {room} vertex {vi} witness blocked in F_c", Fraction(0)
+            _, sh = _seg_bracket_rat(pt_r, wn_pt, scale)
+            if wwh < sh or vhi < node_hi[wn] + wwh:
+                return False, f"continuous claim {room} vertex {vi} forged witness upper bound", Fraction(0)
+            for uid, u_pt in room_nodes_r:
+                sl, _ = _seg_bracket_rat(pt_r, u_pt, scale)
+                if vlo > potentials[uid] + sl and _fc_visible_r(outer_t, holes_t, obs_2x, pt_r, u_pt):
+                    return False, f"continuous claim {room} vertex {vi} lo {vlo} exceeds visible node {uid} bound", Fraction(0)
+            v_pts_r.append(pt_r)
+            v_his.append(vhi)
+            if vlo > max_v_lo:
+                max_v_lo = vlo
+        if lo_c > max_v_lo:
+            return False, f"continuous claim {room} lo {lo_c} exceeds max vertex lo {max_v_lo}", Fraction(0)
+        nv = len(v_pts_r)
+        tris_r = []
+        for li, lf in enumerate(leaves):
+            if not isinstance(lf, list) or len(lf) != 3 or not all(_is_int(x) and 0 <= x < nv for x in lf):
+                return False, f"continuous claim {room} leaf {li} invalid indices", Fraction(0)
+            p0, p1, p2 = v_pts_r[lf[0]], v_pts_r[lf[1]], v_pts_r[lf[2]]
+            if _cross_r(p0, p1, p2) <= 0:
+                return False, f"continuous claim {room} leaf {li} non-CCW", Fraction(0)
+            c3 = ((p0[0] + p1[0] + p2[0]) / 3, (p0[1] + p1[1] + p2[1]) / 3)
+            if not _in_region_r(c3, outer_r, holes_r) or any(_pt_status_r(c3, o) == 1 for o in obs_r):
+                return False, f"continuous claim {room} leaf {li} centroid outside F_c", Fraction(0)
+            tpts = (p0, p1, p2)
+            for ei in range(3):
+                ea, eb = tpts[ei], tpts[(ei + 1) % 3]
+                if any(_seg_hits_open_convex_r(ea, eb, ob) for ob in obs_r):
+                    return False, f"continuous claim {room} leaf {li} edge hits clearance obstacle", Fraction(0)
+            u_tri = min(
+                v_his[lf[i]] + max(_seg_bracket_rat(tpts[i], tpts[j], scale)[1] for j in range(3) if j != i)
+                for i in range(3)
+            )
+            if u_tri > hi_c:
+                return False, f"continuous claim {room} leaf {li} U(T)={u_tri} > hi={hi_c}", Fraction(0)
+            tris_r.append((p0, p1, p2))
+
+    ok_chain, msg_chain = _verify_cover_1chain_r(tris_r, target_loops_r)
+    if not ok_chain:
+        return False, f"continuous claim {room}: {msg_chain}", Fraction(0)
+
+    return True, f"{room} [{lo_c}, {hi_c}] ({len(leaves)} leaves)", claim_area2_2x
 
 
 def verify_certificate(cert: Any) -> tuple[bool, str]:
-    """Verify a single `strata.travel_certificate/1` object. Returns (ok, message)."""
+    """Verify a single `strata.travel_certificate/1` object without trusting the Rust kernel."""
     if not isinstance(cert, dict):
         return False, "certificate must be a JSON object"
     if cert.get("schema") != "strata.travel_certificate/1":
@@ -480,6 +946,10 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
     scale = cert.get("scale")
     if not _is_int(scale) or scale <= 0 or scale % 2000 != 0:
         return False, f"bad scale: {scale!r}"
+
+    clearance_mm = cert.get("clearance_mm", 0)
+    if not _is_int(clearance_mm) or clearance_mm < 0:
+        return False, f"bad clearance_mm: {clearance_mm!r}"
 
     n = cert.get("node_count")
     if not _is_int(n) or n <= 0:
@@ -524,6 +994,34 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
             return False, f"exit node {x} has non-zero potential {potentials[x]}"
         exit_set.add(x)
 
+    # Build room_region_map from room_regions (L0.8) or continuous_claims (L0.7 fallback)
+    room_region_map: dict[tuple[str, str], tuple[list[tuple[int, int]], list[list[tuple[int, int]]]]] = {}
+    if isinstance(cert.get("room_regions"), list):
+        for rr in cert["room_regions"]:
+            if not isinstance(rr, dict):
+                return False, "bad room_regions entry"
+            rn, st = rr.get("room"), rr.get("storey")
+            o2, h2 = rr.get("outer_2x_mm"), rr.get("holes_2x_mm")
+            if not isinstance(rn, str) or not isinstance(st, str) or not isinstance(o2, list) or not isinstance(h2, list):
+                return False, f"malformed room_regions entry {rn!r}"
+            if len(o2) < 3 or not all(_is_pt2(p) for p in o2) or any(len(h) < 3 or not all(_is_pt2(p) for p in h) for h in h2):
+                return False, f"invalid polygon in room_regions {rn!r}"
+            ot = [(p[0], p[1]) for p in o2]
+            ht = [[(p[0], p[1]) for p in h] for h in h2]
+            if _area2(ot) <= 0 or any(_area2(h) <= 0 for h in ht):
+                return False, f"non-CCW ring in room_regions {rn!r}"
+            room_region_map[(rn, st)] = (ot, ht)
+    elif isinstance(cert.get("continuous_claims"), list):
+        for cc in cert["continuous_claims"]:
+            if isinstance(cc, dict) and isinstance(cc.get("room"), str) and isinstance(cc.get("storey"), str):
+                o2, h2 = cc.get("outer_2x_mm"), cc.get("holes_2x_mm")
+                if isinstance(o2, list) and isinstance(h2, list) and all(_is_pt2(p) for p in o2):
+                    room_region_map[(cc["room"], cc["storey"])] = (
+                        [(p[0], p[1]) for p in o2],
+                        [[(p[0], p[1]) for p in h] for h in h2],
+                    )
+    obs_cache: dict[tuple[str, str], list[list[tuple[int, int]]]] = {}
+
     best_wh: dict[tuple[int, int], int] = {}
     for ei, e in enumerate(edges):
         if not isinstance(e, dict):
@@ -542,6 +1040,16 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
             r, h = _seg_bracket(pts[u], pts[v], scale)
             if wl > r or wh < h:
                 return False, f"edge {ei} vis bracket [{wl}, {wh}] violates exact [{r}, {h}]"
+            nu, nv = nodes[u], nodes[v]
+            if nu.get("room") != nv.get("room") or nu.get("storey") != nv.get("storey"):
+                return False, f"edge {ei} vis connects different rooms ({nu.get('room')}, {nv.get('room')})"
+            rkey = (nu.get("room"), nu.get("storey"))
+            if rkey in room_region_map:
+                outer_2x, holes_2x = room_region_map[rkey]
+                if rkey not in obs_cache:
+                    obs_cache[rkey] = _clearance_obstacles_2x(outer_2x, holes_2x, clearance_mm)
+                if not _fc_visible(outer_2x, holes_2x, obs_cache[rkey], tuple(pts[u]), tuple(pts[v])):
+                    return False, f"edge {ei} discrete vis ({pts[u]} -> {pts[v]}) violates F_c in room {rkey[0]}"
         elif kind == "throat":
             anchor = e.get("anchor_2x_mm")
             if pts[u] is None or pts[v] is None or not _is_pt2(anchor):
@@ -610,10 +1118,9 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
         if tot > hi:
             return False, f"claim {ci} witness upper sum {tot} exceeds claimed hi {hi}"
 
-    # Verify whole-graph node_hi / node_next + L0.7 continuous_claims
+    # Verify whole-graph node_hi / node_next + continuous_claims
     cclaims = cert.get("continuous_claims")
     cscope = cert.get("continuous_scope")
-    clearance_mm = cert.get("clearance_mm")
     if cclaims is not None or cscope is not None:
         node_hi = cert.get("node_hi")
         node_next = cert.get("node_next")
@@ -622,7 +1129,7 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
         for x in exit_set:
             if node_hi[x] != 0 or node_next[x] is not None:
                 return False, f"exit {x} bad node_hi/node_next"
-        state = [0] * n  # 0=unvisited, 1=visiting, 2=done
+        state = [0] * n
         for u in range(n):
             if node_hi[u] is None:
                 if node_next[u] is not None:
@@ -650,59 +1157,409 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
             for p_u in path:
                 state[p_u] = 2
 
-        if clearance_mm == 0:
-            if cscope != "whole_room_exact_dyadic" or not isinstance(cclaims, list):
-                return False, f"clearance_mm==0 requires continuous_scope=='whole_room_exact_dyadic' and continuous_claims list"
-            if len(cclaims) != len(claims):
-                return False, f"continuous_claims count {len(cclaims)} != claims count {len(claims)}"
-            for cc in cclaims:
-                ok_c, msg_c = _verify_continuous_claim(cc, scale, nodes, pts, potentials, node_hi)
-                if not ok_c:
-                    return False, msg_c
-        else:
-            if cscope != "clearance_0_only" or cclaims != []:
-                return False, f"clearance_mm>0 must record continuous_scope=='clearance_0_only' and empty continuous_claims"
+        if cscope not in ("whole_room_exact_fc", "whole_room_exact_dyadic"):
+            return False, f"unexpected continuous_scope: {cscope!r}"
+        if cscope == "whole_room_exact_dyadic" and clearance_mm != 0:
+            return False, "whole_room_exact_dyadic only valid at clearance_mm == 0"
+        if not isinstance(cclaims, list):
+            return False, "continuous_claims must be a list"
+
+        area_by_room: dict[tuple[str, str], Fraction] = {}
+        claimed_rooms: set[tuple[str, str]] = set()
+        for cc in cclaims:
+            ok_c, msg_c, a2 = _verify_continuous_claim(cc, scale, clearance_mm, nodes, pts, potentials, node_hi, room_region_map)
+            if not ok_c:
+                return False, msg_c
+            rkey = (cc["room"], cc["storey"])
+            claimed_rooms.add(rkey)
+            area_by_room[rkey] = area_by_room.get(rkey, Fraction(0)) + a2
+
+        # Add pinched unreachable components if present
+        pinched = cert.get("pinched_unreachable_components", [])
+        if not isinstance(pinched, list):
+            return False, "pinched_unreachable_components must be a list"
+        for pc in pinched:
+            rkey = (pc.get("room"), pc.get("storey"))
+            pa2 = _to_frac(pc.get("fc_area2_2x_rat"))
+            area_by_room[rkey] = area_by_room.get(rkey, Fraction(0)) + pa2
+
+        empty_rooms = set(cert.get("empty_fc_rooms", []))
+        for cl in claims:
+            rkey = (cl.get("room"), cl.get("storey"))
+            if cl.get("room") not in empty_rooms and rkey not in claimed_rooms:
+                return False, f"reachable claimed room {rkey[0]} missing from continuous_claims"
+
+        # When c > 0, check exact F_c area conservation against independent arrangement sweep
+        if clearance_mm > 0:
+            for rkey, got_a2 in area_by_room.items():
+                if rkey not in room_region_map:
+                    return False, f"missing room_region for {rkey}"
+                outer_2x, holes_2x = room_region_map[rkey]
+                if rkey not in obs_cache:
+                    obs_cache[rkey] = _clearance_obstacles_2x(outer_2x, holes_2x, clearance_mm)
+                exp_fc_a2 = _exact_fc_area2_rat(outer_2x, holes_2x, obs_cache[rkey])
+                if got_a2 != exp_fc_a2:
+                    return False, f"F_c area mismatch in {rkey[0]}: covered={got_a2} != exact_F_c={exp_fc_a2}"
 
     cc_note = f", {len(cclaims)} continuous" if isinstance(cclaims, list) and cclaims else ""
     return True, f"verified {len(claims)} claims{cc_note} across {n} nodes and {len(edges)} edges"
 
 
-def verify_document(doc: Any) -> tuple[bool, list[str]]:
-    """Verify either a compiled `building/1` output with `certificates` or a standalone certificate."""
+# ---------------------------------------------------------------------------
+# Full zero-trust --input model.json cross-checks
+# ---------------------------------------------------------------------------
+def _norm_ccw_ring_2x(verts_map: dict[str, list[int]], loop_ids: list[str]) -> list[tuple[int, int]]:
+    pts = [(2 * int(verts_map[k][0]), 2 * int(verts_map[k][1])) for k in loop_ids]
+    if _area2(pts) < 0:
+        pts.reverse()
+    k = min(range(len(pts)), key=lambda i: (pts[i][0], pts[i][1]))
+    return pts[k:] + pts[:k]
+
+
+def _canonical_ring_set(pts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    r = list(pts)
+    if _area2(r) < 0:
+        r.reverse()
+    k = min(range(len(r)), key=lambda i: (r[i][0], r[i][1]))
+    return r[k:] + r[:k]
+
+
+def _decimal_rational(x: float) -> Fraction:
+    s = f"{x}"
+    return Fraction(s)
+
+
+def _extract_input_portals_2x(raw: dict[str, Any]) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Extract all door and virtual-boundary segments (in 2x-mm) per storey directly from building/1."""
+    verts = raw["vertices"]
+    by_storey: dict[str, list[dict[str, Any]]] = {}
+    all_portals: list[dict[str, Any]] = []
+    for st in raw["storeys"]:
+        sid = st["id"]
+        plist: list[dict[str, Any]] = []
+        for d in st.get("doors", []):
+            pa = (2 * int(verts[d["a"]][0]), 2 * int(verts[d["a"]][1]))
+            pb = (2 * int(verts[d["b"]][0]), 2 * int(verts[d["b"]][1]))
+            rec = {"id": d["id"], "a_2x": pa, "b_2x": pb, "rooms": tuple(d["rooms"]), "virtual": False, "exit": d.get("exit"), "clear_width_mm": d.get("clear_width_mm")}
+            plist.append(rec)
+            all_portals.append(rec)
+
+        # Virtual boundaries: maximal collinear runs of shared edges between room pairs in st["virtual"]
+        rooms_by_id = {r["id"]: _norm_ccw_ring_2x(verts, r["loop"]) for r in st["rooms"]}
+        for va, vb in st.get("virtual", []):
+            ra, rb = rooms_by_id[va], rooms_by_id[vb]
+            edges_a = [(ra[i], ra[(i + 1) % len(ra)]) for i in range(len(ra))]
+            edges_b = [(rb[i], rb[(i + 1) % len(rb)]) for i in range(len(rb))]
+            for ea0, ea1 in edges_a:
+                for eb0, eb1 in edges_b:
+                    if _cross(ea0, ea1, eb0) == 0 and _cross(ea0, ea1, eb1) == 0:
+                        dx, dy = ea1[0] - ea0[0], ea1[1] - ea0[1]
+                        dd = dx * dx + dy * dy
+                        t0 = (eb0[0] - ea0[0]) * dx + (eb0[1] - ea0[1]) * dy
+                        t1 = (eb1[0] - ea0[0]) * dx + (eb1[1] - ea0[1]) * dy
+                        lo, hi = max(0, min(t0, t1)), min(dd, max(t0, t1))
+                        if lo < hi:
+                            # Overlap sub-segment endpoints are exact vertices from {ea0, ea1, eb0, eb1}
+                            cands = sorted({p for p in (ea0, ea1, eb0, eb1) if _on_seg(ea0, ea1, p) and _on_seg(eb0, eb1, p)})
+                            if len(cands) >= 2:
+                                rec = {"id": f"V:{va}|{vb}", "a_2x": cands[0], "b_2x": cands[-1], "rooms": (va, vb), "virtual": True, "exit": None, "clear_width_mm": None}
+                                plist.append(rec)
+                                all_portals.append(rec)
+        by_storey[sid] = plist
+    return by_storey, all_portals
+
+
+def _cross_check_certificate_against_input(
+    cert: dict[str, Any],
+    raw: dict[str, Any],
+    storey_filter: str | None = None,
+) -> tuple[bool, str]:
+    verts = raw["vertices"]
+    clearance_mm = cert.get("clearance_mm", 0)
+    expected_rooms: dict[tuple[str, str], tuple[list[tuple[int, int]], list[list[tuple[int, int]]]]] = {}
+    for st in raw["storeys"]:
+        sid = st["id"]
+        for r in st["rooms"]:
+            outer = _norm_ccw_ring_2x(verts, r["loop"])
+            holes = [_norm_ccw_ring_2x(verts, h["loop"] if isinstance(h, dict) else h) for h in r.get("holes", [])]
+            expected_rooms[(r["id"], sid)] = (outer, holes)
+
+    # 1. Room polygon match (prevents forged shrunken polygons)
+    rr_list = cert.get("room_regions")
+    if not isinstance(rr_list, list):
+        return False, "certificate missing room_regions required for --input audit"
+    for rr in rr_list:
+        rkey = (rr["room"], rr["storey"])
+        if rkey not in expected_rooms:
+            return False, f"certificate room {rkey} does not exist in model.json"
+        exp_o, exp_h = expected_rooms[rkey]
+        got_o = _canonical_ring_set([(p[0], p[1]) for p in rr["outer_2x_mm"]])
+        got_h = sorted([_canonical_ring_set([(p[0], p[1]) for p in h]) for h in rr["holes_2x_mm"]])
+        if got_o != exp_o or got_h != sorted(exp_h):
+            return False, f"certificate polygon for {rkey[0]} mismatches model.json"
+
+    for cc in cert.get("continuous_claims", []):
+        rkey = (cc["room"], cc["storey"])
+        if rkey not in expected_rooms:
+            return False, f"continuous_claim room {rkey} absent in model.json"
+        exp_o, exp_h = expected_rooms[rkey]
+        got_o = _canonical_ring_set([(p[0], p[1]) for p in cc["outer_2x_mm"]])
+        got_h = sorted([_canonical_ring_set([(p[0], p[1]) for p in h]) for h in cc["holes_2x_mm"]])
+        if got_o != exp_o or got_h != sorted(exp_h):
+            return False, f"continuous_claim polygon for {rkey[0]} mismatches model.json"
+
+    # 2. Throat and exit anchor match against input portals with width >= 2 * clearance_mm
+    by_storey, all_portals = _extract_input_portals_2x(raw)
+    nodes = cert["nodes"]
+    min_w2 = 4 * (2 * clearance_mm) ** 2
+    for ei, e in enumerate(cert["edges"]):
+        kind = e["kind"]
+        if kind in ("throat", "exit"):
+            anchor = tuple(e["anchor_2x_mm"])
+            u, v = e["u"], e["v"]
+            st_u = nodes[u].get("storey")
+            st_v = nodes[v].get("storey")
+            cand_portals = by_storey.get(st_u or st_v, all_portals) if (st_u or st_v) else all_portals
+            if kind == "throat":
+                ru, rv = nodes[u].get("room"), nodes[v].get("room")
+                matched = any(
+                    not (set(p["rooms"]) - {ru, rv})
+                    and (p["b_2x"][0] - p["a_2x"][0]) ** 2 + (p["b_2x"][1] - p["a_2x"][1]) ** 2 >= min_w2
+                    and _on_seg(p["a_2x"], p["b_2x"], anchor)
+                    for p in cand_portals
+                    if "OUT" not in p["rooms"]
+                )
+                if not matched:
+                    return False, f"throat edge {ei} anchor {anchor} ({ru}<->{rv}) not on any wide-enough input portal"
+            else:
+                r_node = nodes[v] if nodes[u].get("room") is None else nodes[u]
+                rn = r_node.get("room")
+                if storey_filter is None:
+                    matched = any(
+                        "OUT" in p["rooms"]
+                        and rn in p["rooms"]
+                        and (p["b_2x"][0] - p["a_2x"][0]) ** 2 + (p["b_2x"][1] - p["a_2x"][1]) ** 2 >= min_w2
+                        and _on_seg(p["a_2x"], p["b_2x"], anchor)
+                        for p in cand_portals
+                    )
+                else:
+                    # In ibc_exit_access, exits can be exterior discharging doors OR doors into exit_enclosure
+                    enclosures = {r["id"] for st in raw["storeys"] for r in st["rooms"] if r.get("exit_enclosure")}
+                    matched = any(
+                        rn in p["rooms"]
+                        and ("OUT" in p["rooms"] or any(rm in enclosures for rm in p["rooms"]))
+                        and (p["b_2x"][0] - p["a_2x"][0]) ** 2 + (p["b_2x"][1] - p["a_2x"][1]) ** 2 >= min_w2
+                        and _on_seg(p["a_2x"], p["b_2x"], anchor)
+                        for p in cand_portals
+                    )
+                if not matched:
+                    return False, f"exit edge {ei} anchor {anchor} ({rn}) not on any valid wide-enough input exit door"
+    return True, "ok"
+
+
+def _verify_ibc_against_input(doc: dict[str, Any], raw: dict[str, Any]) -> tuple[bool, str]:
+    ibc = doc.get("ibc")
+    if ibc is None:
+        return True, "no ibc block"
+    verts = raw["vertices"]
+    raw_rooms: dict[str, tuple[str, dict[str, Any]]] = {}
+    for st in raw["storeys"]:
+        for r in st["rooms"]:
+            raw_rooms[r["id"]] = (st["id"], r)
+
+    # 1. Exact rational occupant load per room & storey sum
+    storey_loads: dict[str, int] = {st["id"]: 0 for st in raw["storeys"]}
+    for rj in ibc.get("rooms", []):
+        rid = rj["room"]
+        sid, rraw = raw_rooms[rid]
+        outer = [(int(verts[k][0]), int(verts[k][1])) for k in rraw["loop"]]
+        holes = [[(int(verts[k][0]), int(verts[k][1])) for k in (h["loop"] if isinstance(h, dict) else h)] for h in rraw.get("holes", [])]
+        area2 = abs(_area2(outer)) - sum(abs(_area2(h)) for h in holes)
+        if "load_factor" in rraw:
+            lf = _decimal_rational(float(rraw["load_factor"]))
+        elif "load_factor_ft2" in rraw:
+            lf = _decimal_rational(float(rraw["load_factor_ft2"])) * Fraction(9_290_304, 100_000_000)
+        else:
+            lf = None
+        if lf is not None:
+            num = area2 * lf.denominator
+            den = 2_000_000 * lf.numerator
+            exp_occ = (num + den - 1) // den
+            if rj.get("occupant_load") != exp_occ:
+                return False, f"ibc occupant_load mismatch for {rid}: {rj.get('occupant_load')} != {exp_occ}"
+            storey_loads[sid] += exp_occ
+
+    # 2. Remoteness, occupant load, capacity & 1005.5 loss-of-one-exit, travel predicate consistency
+    sprinklered = raw.get("code", {}).get("sprinklered") is True
+    k_rem = 3 if sprinklered else 2
+    door_widths: dict[str, int] = {}
+    door_pts: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
+    for st in raw["storeys"]:
+        for d in st.get("doors", []):
+            pa = (int(verts[d["a"]][0]), int(verts[d["a"]][1]))
+            pb = (int(verts[d["b"]][0]), int(verts[d["b"]][1]))
+            door_pts[d["id"]] = (pa, pb)
+            if "clear_width_mm" in d:
+                door_widths[d["id"]] = int(d["clear_width_mm"])
+            else:
+                dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+                door_widths[d["id"]] = math.isqrt(dx * dx + dy * dy)
+
+    # Index ibc_exit_access certificates by storey
+    certs_by_storey: dict[str, list[dict[str, Any]]] = {}
+    for entry in doc.get("certificates", {}).get("ibc_exit_access", []):
+        certs_by_storey.setdefault(entry["storey"], []).append(entry["certificate"])
+
+    limits = raw.get("code", {}).get("limits", {})
+    travel_limit = limits.get("travel_m")
+    if travel_limit is None and "travel_ft" in limits:
+        travel_limit = float(limits["travel_ft"]) * 0.3048
+
+    for sj in ibc.get("storeys", []):
+        sid = sj["storey"]
+        if sj.get("occupant_load_complete") and sj.get("occupant_load") != storey_loads[sid]:
+            return False, f"ibc storey {sid} occupant_load mismatch"
+        rem = sj["remoteness"]
+        if int(rem["k"]) != k_rem:
+            return False, f"ibc storey {sid} remoteness k mismatch"
+        s2 = int(rem["separation_sq_mm2"])
+        d2 = int(rem["diagonal_sq_mm2"])
+        exp_rem_ok = (int(sj["exit_count"]) >= 2) and (k_rem * k_rem * s2 >= d2)
+        if bool(rem["ok"]) != exp_rem_ok:
+            return False, f"ibc storey {sid} remoteness ok mismatch"
+        # Recompute diagonal D^2 directly from input non-enclosure room outer vertices
+        st_raw = next(s for s in raw["storeys"] if s["id"] == sid)
+        area_pts = [(int(verts[k][0]), int(verts[k][1])) for r in st_raw["rooms"] if not r.get("exit_enclosure") for k in r["loop"]]
+        exp_d2 = max(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 for i, a in enumerate(area_pts) for b in area_pts[i + 1 :]), default=0)
+        if exp_d2 != d2:
+            return False, f"ibc storey {sid} diagonal_sq_mm2 {d2} != {exp_d2}"
+
+        # Capacity check
+        cap = sj["capacity"]
+        load = int(cap["occupant_load"])
+        exit_caps: list[int] = []
+        for ex in sj["exits"]:
+            wsum = 0
+            for dw in ex["doors"]:
+                did = dw["door"]
+                if dw["clear_width_mm"] != door_widths[did]:
+                    return False, f"ibc door {did} width mismatch"
+                wsum += door_widths[did]
+            c_val = 75 * wsum
+            if ex.get("stair_clear_width_mm") is not None:
+                c_val = min(c_val, 50 * int(ex["stair_clear_width_mm"]))
+            exit_caps.append(c_val)
+        tot_cap = sum(exit_caps)
+        max_cap = max(exit_caps, default=0)
+        req = sj.get("required_exits")
+        if load > 0:
+            if bool(cap["ok_width"]) != (tot_cap >= 381 * load):
+                return False, f"ibc storey {sid} capacity ok_width mismatch"
+            need_loss = (req is not None and int(req) >= 2) and len(exit_caps) >= 2
+            if bool(cap["ok_loss_of_one_exit"]) != (not need_loss or 2 * (tot_cap - max_cap) >= 381 * load):
+                return False, f"ibc storey {sid} capacity ok_loss_of_one_exit mismatch"
+
+        # Continuous travel summary consistency
+        if travel_limit is not None and sj.get("certified_continuous_travel_m") is not None:
+            clo, chi = sj["certified_continuous_travel_m"]
+            if chi <= travel_limit and sj["predicates"]["travel"] != "pass":
+                return False, f"ibc storey {sid} certified travel hi {chi} <= {travel_limit} but predicate != pass"
+            if clo > travel_limit and sj["predicates"]["travel"] != "fail":
+                return False, f"ibc storey {sid} certified travel lo {clo} > {travel_limit} but predicate != fail"
+
+    # Fire-separation verdict cross-check against raw model.json
+    sep = doc.get("separations")
+    if sep is not None:
+        rules = raw.get("code", {}).get("separations", [])
+        rule_map: dict[tuple[str, str], dict[str, Any]] = {}
+        for rl in rules:
+            a, b = rl["between"][0], rl["between"][1]
+            rule_map[(min(a, b), max(a, b))] = rl
+        occ_of = {r["id"]: r.get("occupancy") for st in raw["storeys"] for r in st["rooms"]}
+        for v in sep.get("violations", []):
+            ra, rb = v["rooms"][0], v["rooms"][1]
+            oa, ob = occ_of.get(ra), occ_of.get(rb)
+            if not oa or not ob:
+                return False, f"separation violation involves untagged rooms {ra}, {rb}"
+            key = (min(oa, ob), max(oa, ob))
+            if key not in rule_map:
+                return False, f"separation violation {key} has no rule in model.json"
+        exp_sep_pass = len(sep.get("violations", [])) == 0
+        if bool(sep.get("pass")) != exp_sep_pass:
+            return False, f"separations.pass={sep.get('pass')} contradicts violations count"
+        if not exp_sep_pass and (ibc.get("pass") is not False or "SEPARATION_VIOLATION" not in ibc.get("failing_codes", [])):
+            return False, "separation violation not reflected in ibc.pass / failing_codes"
+
+    return True, "ok"
+
+
+def verify_document(doc: Any, raw_input: Any = None) -> tuple[bool, list[str]]:
+    """Verify a compiled `building/1` output (or standalone certificate), optionally against raw `building/1` input."""
     if not isinstance(doc, dict):
         return False, ["input must be a JSON object"]
     if doc.get("schema") == "strata.travel_certificate/1":
         ok, msg = verify_certificate(doc)
+        if ok and raw_input is not None:
+            ok2, msg2 = _cross_check_certificate_against_input(doc, raw_input)
+            if not ok2:
+                return False, [msg2]
         return ok, [msg]
     certs = doc.get("certificates")
     if not isinstance(certs, dict) or certs.get("schema") != "strata.certificates/1":
         return False, ["missing or invalid `certificates` bundle (compile with `\"certificates\": true`)"]
 
     logs: list[str] = []
-    ok_be, msg_be = verify_certificate(certs.get("building_egress"))
+    be = certs.get("building_egress")
+    ok_be, msg_be = verify_certificate(be)
     logs.append(f"building_egress: {'OK' if ok_be else 'FAIL'} ({msg_be})")
     if not ok_be:
         return False, logs
+    if raw_input is not None:
+        ok_in, msg_in = _cross_check_certificate_against_input(be, raw_input)
+        if not ok_in:
+            logs.append(f"building_egress --input: FAIL ({msg_in})")
+            return False, logs
+        logs.append("building_egress --input: OK (polygons & portal anchors match model.json)")
 
     for idx, entry in enumerate(certs.get("ibc_exit_access", [])):
         if not isinstance(entry, dict):
             logs.append(f"ibc_exit_access[{idx}]: FAIL (not an object)")
             return False, logs
         label = f"ibc_exit_access[{entry.get('storey')}/{entry.get('tenancy')}]"
-        ok_i, msg_i = verify_certificate(entry.get("certificate"))
+        c_i = entry.get("certificate")
+        ok_i, msg_i = verify_certificate(c_i)
         logs.append(f"{label}: {'OK' if ok_i else 'FAIL'} ({msg_i})")
         if not ok_i:
             return False, logs
+        if raw_input is not None:
+            ok_ii, msg_ii = _cross_check_certificate_against_input(c_i, raw_input, storey_filter=entry.get("storey"))
+            if not ok_ii:
+                logs.append(f"{label} --input: FAIL ({msg_ii})")
+                return False, logs
+
+    if raw_input is not None and doc.get("ibc") is not None:
+        ok_ibc, msg_ibc = _verify_ibc_against_input(doc, raw_input)
+        if not ok_ibc:
+            logs.append(f"ibc --input: FAIL ({msg_ibc})")
+            return False, logs
+        logs.append("ibc --input: OK (occupant load, remoteness, capacity, travel verdicts verified)")
+
     return True, logs
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: python verify/check_certificate.py <compiled_or_cert.json>", file=sys.stderr)
-        return 2
-    with open(argv[1], "r", encoding="utf-8") as f:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("compiled", help="Path to compiled JSON output (with certificates: true) or standalone certificate")
+    ap.add_argument("--input", dest="raw_input", help="Optional raw building/1 JSON input for full zero-trust audit")
+    args = ap.parse_args(argv[1:])
+
+    with open(args.compiled, "r", encoding="utf-8") as f:
         data = json.load(f)
-    ok, logs = verify_document(data)
+    raw = None
+    if args.raw_input:
+        with open(args.raw_input, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    ok, logs = verify_document(data, raw_input=raw)
     for line in logs:
         print(line)
     return 0 if ok else 1

@@ -327,6 +327,33 @@ impl BigInt {
         out
     }
 
+    /// Euclidean quotient and remainder for non-negative BigInt (`rhs > 0`).
+    pub fn div_rem_nonneg(&self, rhs: &Self) -> (Self, Self) {
+        assert!(!self.neg && !rhs.neg && !rhs.is_zero());
+        let (q, r) = Self::div_rem_mag(&self.limbs, &rhs.limbs);
+        (Self { neg: false, limbs: q }, Self { neg: false, limbs: r })
+    }
+
+    /// Exact integer floor(sqrt(n)) for non-negative BigInt.
+    pub fn isqrt(&self) -> Self {
+        assert!(!self.neg, "BigInt::isqrt of negative");
+        if self.limbs.is_empty() || self.limbs == [1] {
+            return self.clone();
+        }
+        let bits = self.bit_len();
+        let mut x = Self::one().shl((bits + 1) / 2);
+        let two = Self::from_i128(2);
+        loop {
+            let (q, _) = self.div_rem_nonneg(&x);
+            let sum = &x + &q;
+            let (y, _) = sum.div_rem_nonneg(&two);
+            if y >= x {
+                return x;
+            }
+            x = y;
+        }
+    }
+
     pub fn gcd(a: &Self, b: &Self) -> Self {
         let mut x = a.limbs.clone();
         let mut y = b.limbs.clone();
@@ -336,6 +363,48 @@ impl BigInt {
             y = r;
         }
         Self { neg: false, limbs: x }
+    }
+
+    pub fn lcm(a: &Self, b: &Self) -> Self {
+        if a.is_zero() || b.is_zero() {
+            return Self::zero();
+        }
+        let g = Self::gcd(a, b);
+        &a.abs().div_exact(&g) * &b.abs()
+    }
+
+    pub fn to_u128(&self) -> Option<u128> {
+        if self.neg || self.limbs.len() > 4 {
+            return None;
+        }
+        let mut acc = 0u128;
+        for &limb in self.limbs.iter().rev() {
+            acc = (acc << 32) | (limb as u128);
+        }
+        Some(acc)
+    }
+
+    pub fn to_i128(&self) -> Option<i128> {
+        if self.limbs.len() > 4 {
+            return None;
+        }
+        let mut mag = 0u128;
+        for &limb in self.limbs.iter().rev() {
+            mag = (mag << 32) | (limb as u128);
+        }
+        if self.neg {
+            if mag == (i128::MAX as u128) + 1 {
+                Some(i128::MIN)
+            } else if mag <= i128::MAX as u128 {
+                Some(-(mag as i128))
+            } else {
+                None
+            }
+        } else if mag <= i128::MAX as u128 {
+            Some(mag as i128)
+        } else {
+            None
+        }
     }
 
     pub fn to_f64(&self) -> f64 {

@@ -314,6 +314,7 @@ fn room_tags(r: &V, rid: &str) -> Res<RoomTags> {
     };
     Ok(RoomTags {
         exit_enclosure: flag("exit_enclosure")?.unwrap_or(false),
+        corridor: flag("corridor")?.unwrap_or(false),
         occupancy: label("occupancy")?,
         tenancy: label("tenancy")?,
         occupiable: flag("occupiable")?,
@@ -923,6 +924,9 @@ fn compile_storey(
             if t.exit_enclosure {
                 rj["exit_enclosure"] = json!(true);
             }
+            if t.corridor {
+                rj["corridor"] = json!(true);
+            }
             if let Some(x) = &t.occupancy {
                 rj["occupancy"] = json!(x);
             }
@@ -1271,6 +1275,8 @@ fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
             "travel_ft" => lim.travel_m = Some(pos(k, v)? * 0.3048),
             "common_path_m" => lim.common_path_m = Some(pos(k, v)?),
             "common_path_ft" => lim.common_path_m = Some(pos(k, v)? * 0.3048),
+            "dead_end_m" => lim.dead_end_m = Some(pos(k, v)?),
+            "dead_end_ft" => lim.dead_end_m = Some(pos(k, v)? * 0.3048),
             "min_exits_per_storey" => {
                 let n = |x: &V| -> Res<usize> { Ok(x.as_u64().filter(|x| (1..=16).contains(x)).ok_or_else(|| format!("BAD_LIMIT {k}={v}"))? as usize) };
                 match v {
@@ -1291,7 +1297,7 @@ fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
             }
             _ => {
                 return Err(format!(
-                    "UNKNOWN_LIMIT {k} (travel_m, travel_ft, common_path_m, common_path_ft, min_exits_per_storey, min_exit_door_clear_width_mm)"
+                    "UNKNOWN_LIMIT {k} (travel_m, travel_ft, common_path_m, common_path_ft, dead_end_m, dead_end_ft, min_exits_per_storey, min_exit_door_clear_width_mm)"
                 ))
             }
         }

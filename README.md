@@ -8,22 +8,30 @@ Strata compiles a building into parallel exact geometric structures cross-checke
 
 ## Why
 
-1. **Whole-room proof-carrying compliance over exact geometry.** Every egress distance can emit a `strata.travel_certificate/1` (integer dual potentials + primal witness paths at `0.5 µm` resolution, plus for `clearance_mm == 0` a dyadic branch-and-bound triangle cover proving `max_{p in R} d(p)` over the entire continuous room) verified by a zero-dependency script ([`verify/check_certificate.py`](verify/check_certificate.py)) and in-browser JS without trusting the Rust kernel.
+1. **Whole-room proof-carrying compliance over exact geometry.** Every egress distance can emit a `strata.travel_certificate/1` (integer dual potentials + primal witness paths at `0.5 µm` resolution, plus a branch-and-bound triangle cover over exact cleared free space `F_c = R ⊖ K` proving `max_{p in F_c} d(p)` at BOTH `0 mm` and `305 mm` clearance) verified with zero trust by [`verify/check_certificate.py`](verify/check_certificate.py) (standalone or `--input model.json`) and in-browser JS.
 2. **Exit-aware, split-invariant revision gates.** Canonical-line interval diffing makes wall splits at T-junctions a no-op (`empty_wall_diff: true`), demotes interior partition moves and room renames to advisory, and blocks only when a revision breaks an exit enclosure, loses an exit, or flips an IBC Chapter 10 predicate from pass to fail.
 3. **Zero-dependency Rust/WASM at building scale.** Exact `i128` visibility predicates (43–95-bit budgets), sparse thermal elimination, and in-tree `BigInt`/`BigRat` with `serde_json` as the sole crate dependency—native CLI and `wasm32-unknown-unknown` from one codebase.
 4. **Compact IR for agents (with honest caveats).** In the earlier `bimkernel/strata/exp1` benchmark (15 synthetic duplex tasks, small `n`), on the matched 9-task subset Haiku scored **9/9** on Strata's IR vs **4/9** on raw IFC via IfcOpenShell (Fisher two-sided `p ≈ 0.03`), while Opus scored **9/9** on both. However, the preregistered diagnostics ablation found ok/fail-only feedback (Arm C) matched or beat rich diagnostics (Arm A): Haiku **14/15** vs **13/16**, Sonnet **14/15** vs **10/12**. Those numbers are from `exp1` and were not re-measured in L0.6; a larger witness-feedback benchmark remains future work.
 
-## Measured (L0.7)
+## Measured (L0.8)
 
 | Check / Benchmark | Result |
 |---|---|
-| Rust test suite | **71 / 71**, zero warnings (`cargo test --locked --release`) |
-| Independent oracle (`verify/oracle.py`) | **13 / 13** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, discrete + continuous travel certificates + 10/10 tamper rejections, IFCX conservation) |
+| Rust test suite | **75 / 75**, zero warnings (`cargo test --locked --release`) |
+| Independent oracle (`verify/oracle.py`) | **13 / 13** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, L0.8 airtight discrete + `F_c` `0`/`305 mm` continuous certificates + `--input` + **14/14** tamper rejections, IFCX conservation) |
 | Practitioner acceptance (Brooklyn walk-up) | **16 / 16** revisions classified cleanly: 7/7 real code regressions blocked, 9/9 non-blocking edits passed (zero misses, zero false alarms) |
 | Performance (`i128` visibility + sparse thermal + ID maps, byte-identical answers) | `corr_48`: **53.98 s → 0.171 s (316×)**; `rect_r64_s1`: **21.45 s → 0.091 s (235×)**; `rect_r64_s8` (512 rooms): **164.96 s → 0.739 s (223×)**; `tall_r16_s256` (256 storeys, 4,096 rooms): **76.77 s → 4.078 s (18.8×)** |
 | Global homology | tower `[1,0,0,0]`, atrium `[1,0,1,0]`, 3-storey ring `[1,1,0,0]`, Brooklyn walk-up `[1,0,0,0]` |
-| Whole-room continuous egress (`wide_hole`, `c = 0`) | **`[13.313708, 13.314259] m`** certified over 100% of room area (`13.313708 m` analytic) |
-| Studio | Single offline HTML, 6 presets, 6 view modes + JS cert verifier + Load JSON / Export IFCX, rebuilt byte-identically, self-test PASS in Node & headless Edge |
+| Whole-room continuous egress (`wide_hole`) | **`0 mm`: `[13.313708, 13.314259] m`** (`13.313708 m` analytic); **`305 mm`: `[13.743717, 13.744245] m`** over exact `F_c = R ⊖ K` |
+| Brooklyn walk-up certificates (`74` rooms, all converged `<= 0.735 mm`) | **`0 mm`: `L5_A_Bed [55.755401, 55.756086] m`**; **`305 mm`: `L5_A_Bed [56.703150, 56.703813] m`** (verified standalone & `--input`) |
+| Studio | Single offline HTML, 6 presets, 6 view modes + `0`/`305 mm` JS cert verifier + live 6/6 tamper self-test + growable WASM ABI + Load JSON / Export IFCX, rebuilt byte-identically, self-test PASS in Node & headless Edge |
+
+## L0.8: what changed
+
+- **Explicit exact `F_c = R ⊖ K` materialization & continuous covers at ALL `clearance_mm >= 0` (`"continuous_scope": "whole_room_exact_fc"`).** Uses `LevelOverlay` over `∂R` and wall-edge octagon obstacles `e ⊕ K` to extract exact free-space boundary loops (`fc_boundary_loops`, `fc_area2_2x_rat`), honestly recording pinched-off unreachable pockets (`pinched_unreachable_components`) and cleared-empty rooms (`empty_fc_rooms`), with exact `sub_scale` or `BigRat` `"rational"` fallback for arbitrary angled wall intersections.
+- **Zero-trust end-to-end verifier (`verify/check_certificate.py [--input model.json]`).** Standalone mode now also verifies every discrete `vis` edge stays strictly inside `F_c` (via `room_regions[]`), checks leaf obstacle disjointness and `∂(Σ T_i) == ∂F_c` at both `0 mm` and `305 mm`; `--input model.json` additionally cross-checks room polygons, portal anchor widths (`>= 2c`), and raw IBC Chapter 10 verdicts (expanding `verify/oracle.py` to **14/14** tamper rejections).
+- **IBC 1020.5 dead-end corridor limit (`"corridor": true`, `code.limits.dead_end_m`/`dead_end_ft`).** Computes connected dead-end corridor pockets outside the two-way biconnected block (`max_dead_end_m`, `dead_end_pockets[]`, `predicates.dead_end`, `DEAD_END_OVER_LIMIT` in `strata.diff/1`), plus `certified_continuous_travel_m` on `ibc/1` storeys when `"certificates": true`.
+- **Growable WASM ABI & Studio L0.8 (`src/lib.rs`, `studio/`).** Added `input_buf(len)`, `alloc(len)`, and `dealloc(ptr, len)` alongside legacy `input()` so >1 MiB custom JSONs work in Node & browser; upgraded Studio JS verifier for both `0`/`305 mm` `F_c` covers and added a live **Run Tamper Self-Test** (`6/6 REJECTED ✓`).
 
 ## L0.7: what changed
 
@@ -44,14 +52,14 @@ Strata compiles a building into parallel exact geometric structures cross-checke
 
 ```powershell
 . .\env.ps1                                   # only if using the sibling local toolchain
-cargo test --locked --release                 # 71 tests
+cargo test --locked --release                 # 75 tests
 cargo build --locked --release
 .\target\release\strata-l0.exe fixtures\three_storey_ring.json
 .\target\release\strata-l0.exe --ifcx fixtures\brooklyn_walkup.json
 .\target\release\strata-l0.exe --diff rev_a_out.json rev_b_out.json
 
 ..\bimkernel\.venv\Scripts\python.exe verify\oracle.py        # 13/13 independent oracle checks
-python verify\check_certificate.py compiled_with_certs.json   # standalone zero-dep proof checker
+python verify\check_certificate.py compiled_with_certs.json --input model.json   # standalone or full zero-trust check
 
 python studio\build_studio.py                 # cargo wasm32 build + embed -> studio\Strata-Studio.html
 ..\bimkernel\.venv\Scripts\python.exe studio\verify_studio.py # staleness, Node WASM, headless Edge self-test
@@ -76,12 +84,12 @@ python studio\build_studio.py                 # cargo wasm32 build + embed -> st
 
 ## Honest limits
 
-- **Travel certificate scope:** For `clearance_mm == 0`, `continuous_claims[]` proves exact whole-room `[lo, hi]` worst-case bounds via dyadic triangle bisection (default cap `2,048` leaves per room; `converged` records whether `hi - lo <= 0.75 mm`). For `clearance_mm > 0`, `strata.travel_certificate/1` certifies the discrete clearance graph and explicitly records `"continuous_scope": "clearance_0_only"`.
+- **Travel certificate scope:** `continuous_claims[]` proves exact whole-room `[lo, hi]` worst-case bounds over `F_c = R ⊖ K` for all `clearance_mm >= 0` (default cap `2,048` leaves per room; `converged` records whether `hi - lo <= 1.0 mm`, and `pinched_unreachable_components` / `empty_fc_rooms` record disconnected or cleared-empty pockets).
 - **Dense sampler direction:** The dense sampler (`egress.sampler`: `holes` by default, or `all`) gives a **lower bound** on continuous worst-case travel, tight to `sample_mm`. Default corners are exact for a single exit in a convex room but can miss interior farthest points when a room has multiple exits; use `sampler: "all"` or explicit `egress_sources` for audited figures.
 - **Common path:** Room-level via biconnected blocks of the room-and-exit graph. A room in the 2-connected block of the super-sink reports common path `0` (exact for convex rooms, an underestimate where both routes bend around the same interior reflex corner).
-- **IBC section references:** Section numbers and formulas in `src/ibc.rs` reflect IBC 2021 Chapter 10 (1004.5, 1005.3, 1005.5, 1006.2.1, 1006.3.3, 1007.1.1, 1016.2, 1017.3); sprinklered width exceptions, rated-corridor remoteness (1007.1.1 Ex. 1), and dead-end corridor length limits are not yet modelled. Jurisdictional thresholds must be supplied explicitly under `code.limits`.
+- **IBC section references:** Section numbers and formulas in `src/ibc.rs` reflect IBC 2021 Chapter 10 (1004.5, 1005.3, 1005.5, 1006.2.1, 1006.3.3, 1007.1.1, 1016.2, 1017.3, 1020.5 dead-end corridors); sprinklered width exceptions and rated-corridor remoteness (1007.1.1 Ex. 1) are not yet modelled. Jurisdictional thresholds must be supplied explicitly under `code.limits`.
 - **Zero-thickness slabs & contiguous stacking:** The global complex is the union of contiguous room prisms; wall/slab solids, drop soffits, and voids inside slabs are not modelled, and 2LSB does not distinguish 2a/2b thickness offsets.
 - **Polygonal clearance:** Clearance uses a circumscribing octagon, not a circular disk: wall offsets lie in `[c, 1.0824c]`, so clearance is never underestimated, but off-axis corridors of width `[2c, 2.165c]` may be pinched conservatively.
 - **Dual-field homology check:** Comparing rank over `F_2` and one prime `F_p` is a fast bug detector for broken embeddings, not a universal torsion proof over all primes.
 - **Doors on lattice points:** Door endpoints must lie on integer-mm lattice points of their wall (`gcd`-restricted on steep diagonals).
-- **WASM buffer:** The WASM input buffer is 1 MiB per call.
+- **WASM buffer:** Legacy `input()` allocates 1 MiB initially; callers needing >1 MiB inputs use `input_buf(len)` (or `alloc(len)`/`dealloc(ptr, len)`).

@@ -273,8 +273,9 @@ def main():
     assert gate_enc["issue_gate_blocked"] is True and "HOST_CHANGED" in gate_enc["blocked_codes"]
     print("OK 11: building diff gate: re-fragmented wall PASS, exits closed BLOCKED LOST_EXTERIOR, partition advisory, enclosure re-host BLOCKED HOST_CHANGED")
 
-    # 12. L0.6 proof-carrying travel certificates + independent verifier + 6 adversarial tamper tests
-    for label, raw in [("tower", tower_raw), ("three_storey_ring", ring3_raw), ("wide_hole", wide_hole_doc())]:
+    # 12. L0.8 end-to-end proof-carrying travel certificates (standalone + --input) + 14/14 adversarial tamper tests
+    bk_raw_12 = json.loads((ROOT / "fixtures" / "brooklyn_walkup.json").read_text(encoding="utf-8"))
+    for label, raw in [("tower", tower_raw), ("three_storey_ring", ring3_raw), ("wide_hole", wide_hole_doc()), ("brooklyn_walkup", bk_raw_12)]:
         for c in (0, 305):
             doc = json.loads(json.dumps(raw))
             doc["egress"] = {"clearance_mm": c}
@@ -282,7 +283,11 @@ def main():
             out = run_strata(doc)
             ok, logs = cert_checker.verify_document(out)
             assert ok, (label, c, logs)
+            ok_in, logs_in = cert_checker.verify_document(out, raw_input=doc)
+            assert ok_in, (label, c, logs_in)
             be_cert = out["certificates"]["building_egress"]
+            assert be_cert["continuous_scope"] == "whole_room_exact_fc"
+            assert len(be_cert["continuous_claims"]) > 0
             eps = out["building_egress"]["eps_bound_m"]
             by_room = {r["room"]: r["travel_m"] for r in out["building_egress"]["rooms"]}
             for cl in be_cert["claims"]:
@@ -294,10 +299,10 @@ def main():
     ibc_ring["code"] = {"standard": "IBC2021", "sprinklered": False, "limits": {"travel_m": 60}}
     ibc_ring["certificates"] = True
     ibc_out = run_strata(ibc_ring)
-    ok, logs = cert_checker.verify_document(ibc_out)
+    ok, logs = cert_checker.verify_document(ibc_out, raw_input=ibc_ring)
     assert ok and len(ibc_out["certificates"]["ibc_exit_access"]) == 3, (ok, logs)
 
-    # Six adversarial tamper classes must all be rejected by check_certificate.py
+    # 14 adversarial tamper classes must all be rejected by check_certificate.py
     base_cert = run_strata({**json.loads(json.dumps(tower_raw)), "certificates": True})["certificates"]["building_egress"]
     assert cert_checker.verify_certificate(base_cert)[0] is True
 
@@ -308,11 +313,6 @@ def main():
 
     # T2: shrunk claim upper bound
     t2 = json.loads(json.dumps(base_cert))
-    t2["claims"][0]["hi"] = max(0, t2["claims"][0]["hi"] - 1)
-    if t2["claims"][0]["hi"] >= t2["claims"][0]["lo"]:
-        # Ensure witness sum strictly exceeds shrunk hi (if witness had zero slack)
-        pass
-    # Find a claim with hi > 0 and shrink hi below witness sum
     for cl in t2["claims"]:
         if cl["hi"] > 0:
             cl["hi"] -= 1
@@ -336,8 +336,6 @@ def main():
 
     # T5: invalid witness step (skip intermediate node to non-adjacent exit)
     t5 = json.loads(json.dumps(base_cert))
-    t5["claims"][0]["witness"] = [t5["claims"][0]["node"], t5["exits"][0]]
-    # Ensure this edge does not exist; if it does, use an out-of-graph bogus hop via another node
     edge_pairs = {(e["u"], e["v"]) for e in t5["edges"]} | {(e["v"], e["u"]) for e in t5["edges"]}
     for cl in t5["claims"]:
         if (cl["node"], t5["exits"][0]) not in edge_pairs:
@@ -350,12 +348,18 @@ def main():
     t6["exits"] = [-1]
     assert cert_checker.verify_certificate(t6)[0] is False, "tamper T6 (negative exit id) accepted"
 
-    # L0.7: whole-room continuous bracket on wide_hole + 3 continuous-cover tamper tests
+    # L0.7/L0.8: whole-room continuous bracket on wide_hole at 0 mm and 305 mm + continuous-cover tampers
     wide_cert = run_strata({**wide_hole_doc(), "certificates": True})["certificates"]["building_egress"]
-    assert wide_cert["continuous_scope"] == "whole_room_exact_dyadic"
+    assert wide_cert["continuous_scope"] == "whole_room_exact_fc"
     wcc = wide_cert["continuous_claims"][0]
     assert wcc["converged"] is True and 13.3137 <= wcc["lo_m"] <= wcc["hi_m"] <= 13.3147, (wcc["lo_m"], wcc["hi_m"])
     assert cert_checker.verify_certificate(wide_cert)[0] is True
+
+    wide_cert_305 = run_strata({**wide_hole_doc(), "egress": {"clearance_mm": 305}, "certificates": True})["certificates"]["building_egress"]
+    assert wide_cert_305["continuous_scope"] == "whole_room_exact_fc"
+    wcc305 = wide_cert_305["continuous_claims"][0]
+    assert wcc305["converged"] is True and wcc305["hi_m"] >= wcc["lo_m"]
+    assert cert_checker.verify_certificate(wide_cert_305)[0] is True
 
     # T7: drop a leaf triangle -> rejected by exact integer area conservation
     t7 = json.loads(json.dumps(wide_cert))
@@ -392,7 +396,53 @@ def main():
         by_a2[a2] = idx
     assert swapped, "could not construct equal-area duplicate leaf tamper T10"
     assert cert_checker.verify_certificate(t10)[0] is False, "tamper T10 (equal-area overlap/gap forgery) accepted"
-    print(f"OK 12: proof-carrying travel certificates + L0.7 continuous cover (wide_hole [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m) + 10/10 tamper rejections")
+
+    # T11: forged discrete `vis` edge cutting straight through wide_hole's courtyard hole (with valid Euclidean [wl, wh] and feasible potentials=0)
+    t11 = json.loads(json.dumps(wide_cert))
+    top_n = next(nd["id"] for nd in t11["nodes"] if nd["pt_2x_mm"] == [0, 20000])
+    bot_n = next(nd["id"] for nd in t11["nodes"] if nd["pt_2x_mm"] == [20000, 0])
+    wl11, wh11 = cert_checker._seg_bracket(t11["nodes"][top_n]["pt_2x_mm"], t11["nodes"][bot_n]["pt_2x_mm"], t11["scale"])
+    t11["edges"].append({"u": top_n, "v": bot_n, "kind": "vis", "wl": wl11, "wh": wh11})
+    assert cert_checker.verify_certificate(t11)[0] is False, "tamper T11 (forged vis edge through hole) accepted"
+
+    # T12: forged 305 mm leaf triangle intruding into a wall clearance obstacle e (+) K
+    t12 = json.loads(json.dumps(wide_cert_305))
+    cc12 = t12["continuous_claims"][0]
+    for v in cc12["vertices"]:
+        # Push a vertex on the bottom F_c edge (y = 2*305*sub_scale) down to y = 0 (inside wall obstacle!)
+        if v["pt_sub"][1] == 610 * cc12["sub_scale"]:
+            v["pt_sub"][1] = 0
+            break
+    assert cert_checker.verify_certificate(t12)[0] is False, "tamper T12 (305 mm leaf intruding into clearance obstacle) accepted"
+
+    # T13: forged shrunken room polygon inside certificate mismatched against --input model.json
+    tiny_doc = wide_hole_doc()
+    tiny_doc["vertices"]["c"] = [8000, 10000]
+    tiny_doc["vertices"]["d"] = [0, 10000]
+    tiny_doc["vertices"]["b"] = [8000, 0]
+    tiny_doc["vertices"]["h1"] = [7000, 4000]
+    tiny_doc["vertices"]["h2"] = [7000, 6000]
+    tiny_out = run_strata({**tiny_doc, "certificates": True})
+    assert cert_checker.verify_document(tiny_out)[0] is True
+    assert cert_checker.verify_document(tiny_out, raw_input=wide_hole_doc())[0] is False, "tamper T13 (shrunken room polygon vs --input) accepted"
+
+    # T14: forged shortcut exit anchor not on any door in --input model.json (with valid Euclidean bracket)
+    t14_doc = run_strata({**wide_hole_doc(), "certificates": True})
+    t14_cert = t14_doc["certificates"]["building_egress"]
+    for e in t14_cert["edges"]:
+        if e["kind"] == "exit":
+            e["anchor_2x_mm"] = [2000, 0]  # outside X=[4500..5500]
+            g_id = t14_cert["exits"][0]
+            r_id = e["v"] if e["u"] == g_id else e["u"]
+            e["wl"], e["wh"] = cert_checker._seg_bracket(t14_cert["nodes"][r_id]["pt_2x_mm"], e["anchor_2x_mm"], t14_cert["scale"])
+            t14_cert["potentials"][r_id] = min(t14_cert["potentials"][r_id], e["wl"])
+            t14_cert["node_hi"][r_id] = e["wh"]
+            for cl in t14_cert["claims"]:
+                cl["lo"] = min(cl["lo"], t14_cert["potentials"][cl["node"]])
+                cl["hi"] = max(cl["hi"], t14_cert["node_hi"][cl["node"]])
+            break
+    assert cert_checker.verify_document(t14_doc, raw_input=wide_hole_doc())[0] is False, "tamper T14 (forged shortcut exit anchor vs --input) accepted"
+    print(f"OK 12: L0.8 airtight certificates (wide_hole 0mm [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m, 305mm [{wcc305['lo_m']:.6f}, {wcc305['hi_m']:.6f}] m) + --input + 14/14 tamper rejections")
 
     # 13. L0.7 IFCX export (--ifcx CLI & "ifcx": true) + fire-separation matrix & diff gate
     bk_path = ROOT / "fixtures" / "brooklyn_walkup.json"

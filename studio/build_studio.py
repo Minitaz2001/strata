@@ -94,7 +94,7 @@ def build(no_cargo: bool = False) -> dict:
     wasm = strip_custom_sections(WASM.read_bytes())
     version = re.search(r'version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8")).group(1)
     meta = {
-        "kernel": f"strata-l0 {version} (L0.7)",
+        "kernel": f"strata-l0 {version} (L0.8)",
         "wasm_bytes": len(wasm),
         "wasm_sha256": hashlib.sha256(wasm).hexdigest(),
         "src_sha256": src_digest(),

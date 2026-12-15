@@ -69,6 +69,7 @@ pub struct ExitTag {
 #[derive(Clone, Debug, Default)]
 pub struct RoomTags {
     pub exit_enclosure: bool,
+    pub corridor: bool,
     pub occupancy: Option<String>,
     pub tenancy: Option<String>,
     pub occupiable: Option<bool>,
@@ -78,7 +79,12 @@ pub struct RoomTags {
 
 impl RoomTags {
     pub fn any(&self) -> bool {
-        self.exit_enclosure || self.occupancy.is_some() || self.tenancy.is_some() || self.occupiable.is_some() || self.load_factor.is_some()
+        self.exit_enclosure
+            || self.corridor
+            || self.occupancy.is_some()
+            || self.tenancy.is_some()
+            || self.occupiable.is_some()
+            || self.load_factor.is_some()
     }
 }
 
@@ -111,6 +117,7 @@ pub struct IbcStair {
 pub struct Limits {
     pub travel_m: Option<f64>,
     pub common_path_m: Option<f64>,
+    pub dead_end_m: Option<f64>,
     pub min_exits_per_storey: Option<usize>,
     /// per-storey overrides of `min_exits_per_storey` (e.g. a single-exit first storey, IBC 1006.3.4)
     pub min_exits_by_storey: Map<String, usize>,
@@ -598,6 +605,10 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
         let mut two_way: Map<usize, bool> = Map::new();
         let mut exits_acc: Map<usize, usize> = Map::new();
         let mut eps = 0.0f64;
+        let mut max_de: Option<f64> = Some(0.0);
+        let mut dead_end_pockets_json: Vec<V> = Vec::new();
+        let mut storey_certs: Vec<V> = Vec::new();
+        let has_corridors = area.iter().any(|&r| inp.meta[r].tags.corridor);
         let all_portals: Vec<&Portal> = internal.iter().chain(exits.iter()).collect();
         for g in &tenancies {
             let trav: Vec<usize> = area
@@ -610,7 +621,12 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 .collect();
             let tset: Set<usize> = trav.iter().copied().collect();
             let srcs: Set<usize> = trav.iter().copied().filter(|&r| sources_all.contains(&r) && &inp.meta[r].tags.tenancy == g).collect();
-            if srcs.is_empty() {
+            let corr_g: Set<usize> = trav
+                .iter()
+                .copied()
+                .filter(|&r| inp.meta[r].tags.corridor && &inp.meta[r].tags.tenancy == g)
+                .collect();
+            if srcs.is_empty() && corr_g.is_empty() {
                 continue;
             }
             let ports: Vec<Portal> = all_portals
@@ -618,15 +634,6 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 .filter(|p| tset.contains(&p.room_a) && p.room_b.map_or(true, |b| tset.contains(&b)))
                 .map(|p| Portal { id: p.id.clone(), a: p.a, b: p.b, room_a: p.room_a, room_b: p.room_b, virtual_portal: p.virtual_portal, exit: p.exit.clone() })
                 .collect();
-            let run = run_sub(inp, &trav, &srcs, &ports, emit_certs)?;
-            if let Some(c) = run.cert {
-                exit_access_certs.push(json!({
-                    "storey": inp.storey_ids[k],
-                    "tenancy": g,
-                    "certificate": c,
-                }));
-            }
-            eps = eps.max(run.eps);
             // room graph of the group: rooms, one node per distinct exit, super-sink S
             let li: Map<usize, usize> = trav.iter().enumerate().map(|(i, &r)| (r, i)).collect();
             let gx: Map<&String, usize> = exit_ids.iter().enumerate().map(|(i, e)| (e, trav.len() + i)).collect();
@@ -643,76 +650,215 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 edges.push((trav.len() + i, s));
             }
             let tw = two_way_nodes(s + 1, &edges, s);
-            // distinct exits reachable per room (room nodes only between)
-            let mut radj: Vec<Vec<usize>> = vec![Vec::new(); s];
-            for &(u, v) in &edges {
-                if v < s {
-                    radj[u].push(v);
-                    radj[v].push(u);
+            if !srcs.is_empty() {
+                let run = run_sub(inp, &trav, &srcs, &ports, emit_certs)?;
+                if let Some(c) = run.cert {
+                    storey_certs.push(c.clone());
+                    exit_access_certs.push(json!({
+                        "storey": inp.storey_ids[k],
+                        "tenancy": g,
+                        "certificate": c,
+                    }));
                 }
-            }
-            let mut count = vec![0usize; trav.len()];
-            for x in 0..exit_ids.len() {
-                let xn = trav.len() + x;
-                let mut seen = vec![false; s];
-                let mut q = VecDeque::new();
-                for &w in &radj[xn] {
-                    if w < trav.len() && !seen[w] {
-                        seen[w] = true;
-                        q.push_back(w);
+                eps = eps.max(run.eps);
+                // distinct exits reachable per room (room nodes only between)
+                let mut radj: Vec<Vec<usize>> = vec![Vec::new(); s];
+                for &(u, v) in &edges {
+                    if v < s {
+                        radj[u].push(v);
+                        radj[v].push(u);
                     }
                 }
-                while let Some(u) = q.pop_front() {
-                    count[u] += 1;
-                    for &w in &radj[u] {
+                let mut count = vec![0usize; trav.len()];
+                for x in 0..exit_ids.len() {
+                    let xn = trav.len() + x;
+                    let mut seen = vec![false; s];
+                    let mut q = VecDeque::new();
+                    for &w in &radj[xn] {
                         if w < trav.len() && !seen[w] {
                             seen[w] = true;
                             q.push_back(w);
                         }
                     }
-                }
-            }
-            // common path: sinks = throats into two-way rooms + exits, on the non-two-way rooms
-            let not_tw: Vec<usize> = trav.iter().copied().filter(|&r| !tw[li[&r]]).collect();
-            let ntw: Set<usize> = not_tw.iter().copied().collect();
-            let cports: Vec<Portal> = ports
-                .iter()
-                .filter_map(|p| {
-                    let a_n = ntw.contains(&p.room_a);
-                    let b_n = p.room_b.map(|b| ntw.contains(&b));
-                    let mk = |from: usize, to: Option<usize>, ex: Option<String>| Portal {
-                        id: p.id.clone(),
-                        a: p.a,
-                        b: p.b,
-                        room_a: from,
-                        room_b: to,
-                        virtual_portal: p.virtual_portal,
-                        exit: ex,
-                    };
-                    match (a_n, b_n) {
-                        (true, None) => Some(mk(p.room_a, None, p.exit.clone())),
-                        (true, Some(true)) => Some(mk(p.room_a, p.room_b, None)),
-                        (true, Some(false)) => Some(mk(p.room_a, None, Some("TWO_WAY".into()))),
-                        (false, Some(true)) => Some(mk(p.room_b.unwrap(), None, Some("TWO_WAY".into()))),
-                        _ => None,
+                    while let Some(u) = q.pop_front() {
+                        count[u] += 1;
+                        for &w in &radj[u] {
+                            if w < trav.len() && !seen[w] {
+                                seen[w] = true;
+                                q.push_back(w);
+                            }
+                        }
                     }
-                })
-                .collect();
-            let csrc: Set<usize> = srcs.iter().copied().filter(|r| ntw.contains(r)).collect();
-            let crun = run_sub(inp, &not_tw, &csrc, &cports, false)?;
-            eps = eps.max(crun.eps);
-            for &r in &srcs {
-                let t = tw[li[&r]];
-                two_way.insert(r, t);
-                cp.insert(r, if t { Some(0.0) } else { crun.by_room.get(&r).and_then(|x| x.travel) });
-                let reach = run.by_room.get(&r).map_or(false, |x| x.travel.is_some());
-                exits_acc.insert(r, if reach { count[li[&r]] } else { 0 });
-            }
-            for (r, res) in run.by_room {
-                if srcs.contains(&r) {
-                    travel.insert(r, res);
+                }
+                // common path: sinks = throats into two-way rooms + exits, on the non-two-way rooms
+                let not_tw: Vec<usize> = trav.iter().copied().filter(|&r| !tw[li[&r]]).collect();
+                let ntw: Set<usize> = not_tw.iter().copied().collect();
+                let cports: Vec<Portal> = ports
+                    .iter()
+                    .filter_map(|p| {
+                        let a_n = ntw.contains(&p.room_a);
+                        let b_n = p.room_b.map(|b| ntw.contains(&b));
+                        let mk = |from: usize, to: Option<usize>, ex: Option<String>| Portal {
+                            id: p.id.clone(),
+                            a: p.a,
+                            b: p.b,
+                            room_a: from,
+                            room_b: to,
+                            virtual_portal: p.virtual_portal,
+                            exit: ex,
+                        };
+                        match (a_n, b_n) {
+                            (true, None) => Some(mk(p.room_a, None, p.exit.clone())),
+                            (true, Some(true)) => Some(mk(p.room_a, p.room_b, None)),
+                            (true, Some(false)) => Some(mk(p.room_a, None, Some("TWO_WAY".into()))),
+                            (false, Some(true)) => Some(mk(p.room_b.unwrap(), None, Some("TWO_WAY".into()))),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                let csrc: Set<usize> = srcs.iter().copied().filter(|r| ntw.contains(r)).collect();
+                let crun = run_sub(inp, &not_tw, &csrc, &cports, false)?;
+                eps = eps.max(crun.eps);
+                for &r in &srcs {
+                    let t = tw[li[&r]];
+                    two_way.insert(r, t);
+                    cp.insert(r, if t { Some(0.0) } else { crun.by_room.get(&r).and_then(|x| x.travel) });
+                    let reach = run.by_room.get(&r).map_or(false, |x| x.travel.is_some());
+                    exits_acc.insert(r, if reach { count[li[&r]] } else { 0 });
+                }
+                for (r, res) in run.by_room {
+                    if srcs.contains(&r) {
+                        travel.insert(r, res);
+                    }
                 }
             }
+            // IBC 1020.5 dead-end corridor pockets (audited kernel S5K4)
+            if !corr_g.is_empty() {
+                    let dead_corr: Set<usize> = corr_g.iter().copied().filter(|&r| !tw[li[&r]]).collect();
+                    if !dead_corr.is_empty() {
+                        let mut g_adj: Map<Option<usize>, Vec<Option<usize>>> = Map::new();
+                        for &r in &trav {
+                            g_adj.insert(Some(r), Vec::new());
+                        }
+                        g_adj.insert(None, Vec::new());
+                        for p in &ports {
+                            let ra = Some(p.room_a);
+                            let rb = p.room_b;
+                            g_adj.entry(ra).or_default().push(rb);
+                            g_adj.entry(rb).or_default().push(ra);
+                        }
+                        let mut seen_dc: Set<usize> = Set::new();
+                        for &start in &dead_corr {
+                            if seen_dc.contains(&start) {
+                                continue;
+                            }
+                            let mut comp: Set<usize> = Set::new();
+                            let mut q = VecDeque::from([start]);
+                            seen_dc.insert(start);
+                            while let Some(u) = q.pop_front() {
+                                comp.insert(u);
+                                for &nxt_opt in g_adj.get(&Some(u)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                                    if let Some(nxt) = nxt_opt {
+                                        if dead_corr.contains(&nxt) && seen_dc.insert(nxt) {
+                                            q.push_back(nxt);
+                                        }
+                                    }
+                                }
+                            }
+                            // Nodes outside comp reaching (two_way | OUT) in G \ comp
+                            let mut can_reach: Set<Option<usize>> = Set::from([None]);
+                            let mut rq = VecDeque::from([None]);
+                            for &r in &trav {
+                                if tw[li[&r]] && !comp.contains(&r) && can_reach.insert(Some(r)) {
+                                    rq.push_back(Some(r));
+                                }
+                            }
+                            while let Some(u_opt) = rq.pop_front() {
+                                for &nxt_opt in g_adj.get(&u_opt).map(|v| v.as_slice()).unwrap_or(&[]) {
+                                    let blocked = nxt_opt.map_or(false, |v| comp.contains(&v));
+                                    if !blocked && can_reach.insert(nxt_opt) {
+                                        rq.push_back(nxt_opt);
+                                    }
+                                }
+                            }
+                            let mut entry_throats: Vec<(usize, &Portal)> = Vec::new();
+                            for p in &ports {
+                                let a_in = comp.contains(&p.room_a);
+                                let b_in = p.room_b.map_or(false, |b| comp.contains(&b));
+                                if a_in && !b_in && can_reach.contains(&p.room_b) {
+                                    entry_throats.push((p.room_a, p));
+                                } else if b_in && !a_in && can_reach.contains(&Some(p.room_a)) {
+                                    entry_throats.push((p.room_b.unwrap(), p));
+                                }
+                            }
+                            if entry_throats.is_empty() {
+                                max_de = None;
+                                dead_end_pockets_json.push(json!({
+                                    "rooms": comp.iter().map(|&r| inp.rooms[r].id.clone()).collect::<Vec<_>>(),
+                                    "entry_throats": [],
+                                    "dead_end_m": V::Null,
+                                }));
+                            } else {
+                                let comp_rooms: Vec<usize> = comp.iter().copied().collect();
+                                let mut de_ports: Vec<Portal> = ports
+                                    .iter()
+                                    .filter(|p| comp.contains(&p.room_a) && p.room_b.map_or(false, |b| comp.contains(&b)))
+                                    .map(|p| Portal {
+                                        id: p.id.clone(),
+                                        a: p.a,
+                                        b: p.b,
+                                        room_a: p.room_a,
+                                        room_b: p.room_b,
+                                        virtual_portal: p.virtual_portal,
+                                        exit: None,
+                                    })
+                                    .collect();
+                                let mut throats_json = Vec::new();
+                                for &(from_r, p) in &entry_throats {
+                                    let to_name = if p.room_a == from_r {
+                                        p.room_b.map(|b| inp.rooms[b].id.clone())
+                                    } else {
+                                        Some(inp.rooms[p.room_a].id.clone())
+                                    };
+                                    throats_json.push(json!({
+                                        "portal": p.id,
+                                        "from_corridor": inp.rooms[from_r].id,
+                                        "to": to_name,
+                                    }));
+                                    de_ports.push(Portal {
+                                        id: p.id.clone(),
+                                        a: p.a,
+                                        b: p.b,
+                                        room_a: from_r,
+                                        room_b: None,
+                                        virtual_portal: p.virtual_portal,
+                                        exit: Some("DEAD_END_THROAT".into()),
+                                    });
+                                }
+                                // Measure travel inside the dead-end corridor pocket with `sample_mm` dense sources on corridor rooms
+                                // so dead-end corners and far wall midpoint are both covered accurately
+                                let drun = run_sub(inp, &comp_rooms, &comp, &de_ports, false)?;
+                                eps = eps.max(drun.eps);
+                                let mut pocket_max: Option<f64> = Some(0.0);
+                                for &r in &comp_rooms {
+                                    match drun.by_room.get(&r).and_then(|x| x.travel) {
+                                        Some(v) => pocket_max = pocket_max.map(|m| m.max(v)),
+                                        None => pocket_max = None,
+                                    }
+                                }
+                                max_de = match (max_de, pocket_max) {
+                                    (Some(m), Some(v)) => Some(m.max(v)),
+                                    _ => None,
+                                };
+                                dead_end_pockets_json.push(json!({
+                                    "rooms": comp_rooms.iter().map(|&r| inp.rooms[r].id.clone()).collect::<Vec<_>>(),
+                                    "entry_throats": throats_json,
+                                    "dead_end_m": pocket_max,
+                                }));
+                            }
+                        }
+                    }
+                }
         }
         // unrestricted run (only meaningful with tenancy tags): who gets out only via another tenancy?
         let mut through: Vec<String> = Vec::new();
@@ -913,6 +1059,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
         };
         let travel_pred = if occ_rooms.is_empty() { "na" } else { cmp_limit(max_t, eps, lim.travel_m) };
         let cp_pred = if occ_rooms.is_empty() { "na" } else { cmp_limit(max_cp, eps, lim.common_path_m) };
+        let de_pred = if occ_rooms.is_empty() && !has_corridors { "na" } else { cmp_limit(max_de, eps, lim.dead_end_m) };
         let ten_pred = if !tagged || occ_rooms.is_empty() {
             "na"
         } else if through.is_empty() {
@@ -925,6 +1072,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             (rem_pred, "REMOTENESS"),
             (travel_pred, "TRAVEL_OVER_LIMIT"),
             (cp_pred, "COMMON_PATH_OVER_LIMIT"),
+            (de_pred, "DEAD_END_OVER_LIMIT"),
             (cap_pred, "CAPACITY"),
             (ten_pred, "THROUGH_TENANCY"),
         ] {
@@ -933,7 +1081,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             }
         }
         let sqrt = |x: i128| (x as f64).sqrt() / 1000.0;
-        storeys_json.push(json!({
+        let mut sj = json!({
             "storey": inp.storey_ids[k],
             "exits": exits_json,
             "exit_count": exit_ids.len(),
@@ -946,6 +1094,8 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             "max_exit_access_travel_m": max_t,
             "max_reachable_travel_m": max_reach_t,
             "max_common_path_m": max_cp,
+            "max_dead_end_m": max_de,
+            "dead_end_pockets": dead_end_pockets_json,
             "eps_bound_m": eps,
             "remoteness": {
                 "k": k_rem,
@@ -972,10 +1122,34 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 "remoteness": rem_pred,
                 "travel": travel_pred,
                 "common_path": cp_pred,
+                "dead_end": de_pred,
                 "capacity": cap_pred,
                 "tenancy": ten_pred,
             },
-        }));
+        });
+        if emit_certs {
+            let mut max_lo_u: Option<u64> = None;
+            let mut max_hi_u: Option<u64> = None;
+            let mut any_incomplete = !unreachable.is_empty();
+            for cert in &storey_certs {
+                if !cert["empty_fc_rooms"].as_array().map_or(true, |a| a.is_empty())
+                    || !cert["pinched_unreachable_components"].as_array().map_or(true, |a| a.is_empty())
+                {
+                    any_incomplete = true;
+                }
+                for cc in cert["continuous_claims"].as_array().into_iter().flatten() {
+                    if let (Some(lo), Some(hi)) = (cc["lo"].as_u64(), cc["hi"].as_u64()) {
+                        max_lo_u = Some(max_lo_u.map_or(lo, |m| m.max(lo)));
+                        max_hi_u = Some(max_hi_u.map_or(hi, |m| m.max(hi)));
+                    }
+                }
+            }
+            sj["certified_continuous_travel_m"] = match (any_incomplete, max_lo_u, max_hi_u) {
+                (false, Some(lo), Some(hi)) => json!([lo as f64 / 2_000_000.0, hi as f64 / 2_000_000.0]),
+                _ => V::Null,
+            };
+        }
+        storeys_json.push(sj);
     }
     if !no_factor.is_empty() {
         warnings.push(format!(

@@ -199,15 +199,15 @@ async function boot() {
 }
 function evaluate(doc) {
   const b = enc.encode(JSON.stringify(doc));
-  if (b.length > 1048576) return { out: { error: "INPUT_TOO_LARGE (1 MiB WASM input buffer)" }, ms: 0 };
-  const p = K.input(); // may grow memory: take the pointer before touching memory.buffer
+  const p = K.input_buf ? K.input_buf(b.length) : K.input();
+  if (!K.input_buf && b.length > 1048576) return { out: { error: "INPUT_TOO_LARGE (1 MiB WASM input buffer)" }, ms: 0 };
   new Uint8Array(K.memory.buffer, p, b.length).set(b);
   const t0 = performance.now();
   const n = K.evaluate(b.length, 0);
   const ms = performance.now() - t0;
   const o = K.output();
   const raw = dec.decode(new Uint8Array(K.memory.buffer, o, n));
-  const safeRaw = raw.replace(/"room_area2_sub":(\d+)/g, '"room_area2_sub_str":"$1","room_area2_sub":$1');
+  const safeRaw = raw.replace(/"(room_area2_sub|fc_area2)":(\d+)/g, '"$1_str":"$2","$1":$2');
   return { out: JSON.parse(safeRaw), ms };
 }
 
@@ -215,7 +215,7 @@ function evaluate(doc) {
 const S = {
   key: null, kind: null, base: null, edited: null, closed: new Set(), mode: "topology", clear: "0",
   explode: 0.45, roof: false, yaw: -0.65, elev: 0.6, zoom: 1, panX: 0, panY: 0, sel: null, hover: null,
-  baseOut: null, out: null, ms: 0, diff: null, diffMs: 0, err: null, cache: null,
+  baseOut: null, out: null, certs: {}, tamperRes: null, ms: 0, diff: null, diffMs: 0, err: null, cache: null,
 };
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const kindOf = (d) => (d.schema === "building/1" ? "building" : d.schema === "prism/1" ? "prism" : "boxes");
@@ -254,10 +254,23 @@ function loadPreset(key) {
 function recompute() {
   const doc = withClosed(S.edited, S.closed);
   doc.scene = true;
-  if (S.kind === "building") doc.certificates = true;
+  if (S.kind === "building") {
+    doc.certificates = true;
+    doc.egress = { ...(doc.egress || {}), clearance_mm: 0 };
+  }
   const r = evaluate(doc);
   if (r.out.error) S.err = r.out.error;
-  else { S.err = null; S.out = r.out; S.ms = r.ms; S.cache = null; }
+  else {
+    S.err = null; S.out = r.out; S.ms = r.ms; S.cache = null; S.tamperRes = null;
+    if (S.kind === "building") {
+      S.certs = { "0": r.out.certificates && r.out.certificates.building_egress };
+      const d305 = withClosed(S.edited, S.closed);
+      d305.certificates = true;
+      d305.egress = { ...(d305.egress || {}), clearance_mm: 305 };
+      const r305 = evaluate(d305);
+      S.certs["305"] = !r305.out.error && r305.out.certificates ? r305.out.certificates.building_egress : null;
+    } else S.certs = {};
+  }
   S.diff = null;
   if (!S.err && S.kind !== "boxes" && S.baseOut && !S.baseOut.error) {
     const d = evaluate({ schema: "diff/1", rev_a: compact(S.baseOut, S.kind), rev_b: compact(S.out, S.kind) });
@@ -780,20 +793,30 @@ function renderPanel() {
     if (S.kind !== "building") {
       html += `<div class="card"><p>IBC Chapter 10 checks and travel certificates apply to <code>building/1</code> models.</p></div>`;
     } else {
-      const cert = o.certificates && o.certificates.building_egress;
-      const cv = cert ? verifyCertJS(cert) : { ok: false, errors: ["no certificate emitted"] };
-      html += `<div class="gatecard ${cv.ok ? "ok" : "bad"}"><div class="big">${cv.ok ? "CERTIFIED ✓" : "UNVERIFIED ✗"}</div>
-        <div class="sub">${cv.ok ? `JS verifier checked ${cv.claims} claims, ${cv.cont} continuous covers (${cv.leaves} leaves), ${cv.edges} edges` : esc(cv.errors.slice(0, 2).join("; "))}</div></div>`;
+      const cert0 = S.certs["0"] || (o.certificates && o.certificates.building_egress);
+      const cert305 = S.certs["305"];
+      const cert = S.clear === "305" ? cert305 : cert0;
+      const cv0 = cert0 ? verifyCertJS(cert0) : { ok: false, errors: ["no 0 mm cert"] };
+      const cv305 = cert305 ? verifyCertJS(cert305) : { ok: false, errors: ["no 305 mm cert"] };
+      const cv = S.clear === "305" ? cv305 : cv0;
+      html += `<div class="btnrow"><button class="chip-btn ${S.clear === "0" ? "on" : ""}" data-clear="0">0 mm</button><button class="chip-btn ${S.clear === "305" ? "on" : ""}" data-clear="305">305 mm NFPA clearance</button><button class="chip-btn" id="tamperbtn">Run Tamper Self-Test</button></div>
+        <div class="gatecard ${cv.ok ? "ok" : "bad"}"><div class="big">${cv.ok ? `CERTIFIED ✓ (${S.clear} mm)` : `UNVERIFIED ✗ (${S.clear} mm)`}</div>
+        <div class="sub">${cv.ok ? `JS verifier checked ${cv.claims} claims, ${cv.cont} F_c covers (${cv.leaves} leaves), ${cv.edges} edges, 1-chain ∂(ΣT)==∂F_c ✓` : esc(cv.errors.slice(0, 2).join("; "))}</div></div>
+        <div class="card"><div class="kv">
+          <span class="k">0 mm cover</span><span class="v"><span class="badge ${cv0.ok ? "pass" : "fail"}">${cv0.ok ? `CERTIFIED ✓ (${cv0.leaves} leaves)` : "FAIL"}</span></span>
+          <span class="k">305 mm F_c cover</span><span class="v"><span class="badge ${cv305.ok ? "pass" : "fail"}">${cv305.ok ? `CERTIFIED ✓ (${cv305.leaves} leaves)` : "FAIL"}</span></span>
+          ${S.tamperRes ? `<span class="k">tamper audit</span><span class="v"><span class="badge ${S.tamperRes.rejected === S.tamperRes.total ? "pass" : "fail"}">TAMPER SUITE: ${S.tamperRes.rejected}/${S.tamperRes.total} REJECTED ✓</span></span>` : ""}
+        </div></div>`;
       if (o.ibc) {
         const ib = o.ibc;
         html += `<h3>IBC 2021 Chapter 10 (${esc(ib.standard)} · ${ib.sprinklered ? "sprinklered" : "unsprinklered"})</h3>
           <div class="card"><div class="kv"><span class="k">overall compliance</span><span class="v"><span class="badge ${ib.pass ? "pass" : "fail"}">${ib.pass ? "PASS" : "FAIL: " + ib.failing_codes.join(", ")}</span></span>
           <span class="k">exit enclosures</span><span class="v">${ib.exit_enclosures.length ? esc(ib.exit_enclosures.join(", ")) : "none"}</span></div></div>
-          <table><tr><th>storey</th><th>exits</th><th>rem</th><th>cp</th><th>trav</th><th>cap</th>${o.separations ? "<th>sep</th>" : ""}<th class="n">load</th></tr>
+          <table><tr><th>storey</th><th>exits</th><th>rem</th><th>cp</th><th>de</th><th>trav</th><th>cap</th>${o.separations ? "<th>sep</th>" : ""}<th class="n">load</th></tr>
           ${ib.storeys.map((s) => {
             const p = s.predicates;
             const bdg = (v) => `<span class="badge ${v === "pass" ? "pass" : v === "fail" || v === "undecided" ? "fail" : "na"}">${esc(v)}</span>`;
-            return `<tr><td><b>${esc(s.storey)}</b></td><td>${s.exit_count}/${s.required_exits ?? "—"} ${bdg(p.exits)}</td><td>${bdg(p.remoteness)}</td><td>${bdg(p.common_path)}</td><td>${bdg(p.travel)}</td><td>${bdg(p.capacity)}</td>${o.separations ? `<td>${bdg(p.separations || "na")}</td>` : ""}<td class="n">${s.occupant_load ?? "—"}</td></tr>`;
+            return `<tr><td><b>${esc(s.storey)}</b></td><td>${s.exit_count}/${s.required_exits ?? "—"} ${bdg(p.exits)}</td><td>${bdg(p.remoteness)}</td><td>${bdg(p.common_path)}</td><td>${bdg(p.dead_end || "na")}</td><td>${bdg(p.travel)}</td><td>${bdg(p.capacity)}</td>${o.separations ? `<td>${bdg(p.separations || "na")}</td>` : ""}<td class="n">${s.occupant_load ?? "—"}</td></tr>`;
           }).join("")}</table>`;
       } else {
         html += `<div class="card"><p>No <code>code</code> block or IBC tags in this model. Select <b>Brooklyn Walk-Up</b> or load a tagged <code>building/1</code> JSON to evaluate Chapter 10 &amp; fire separations.</p></div>`;
@@ -811,7 +834,7 @@ function renderPanel() {
         }
       }
       if (cert && cert.continuous_claims && cert.continuous_claims.length) {
-        html += `<h3>Whole-room continuous travel bounds (${cert.continuous_claims.length} rooms)</h3>
+        html += `<h3>Whole-room F_c continuous bounds @ ${S.clear} mm (${cert.continuous_claims.length} rooms)</h3>
           <table><tr><th>room</th><th class="n">[lo, hi] m</th><th class="n">gap mm</th><th class="n">leaves</th></tr>
           ${cert.continuous_claims.map((c) => {
             const gapMm = ((c.hi - c.lo) * 1000 / c.scale).toFixed(2);
@@ -898,7 +921,7 @@ function renderAll() {
 }
 
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-preset],[data-mode],[data-view],[data-door],[data-clear],[data-room],[data-scn],#apply");
+  const t = ev.target.closest("[data-preset],[data-mode],[data-view],[data-door],[data-clear],[data-room],[data-scn],#apply,#tamperbtn");
   if (!t) return;
   if (t.dataset.preset) { loadPreset(t.dataset.preset); return; }
   if (t.dataset.mode) { S.mode = t.dataset.mode; renderAll(); return; }
@@ -910,6 +933,11 @@ document.addEventListener("click", (ev) => {
     if (t.dataset.scn === "reset") { S.edited = clone(S.base); S.closed = new Set(); }
     else scenarios()[+t.dataset.scn].run();
     recompute(); return;
+  }
+  if (t.id === "tamperbtn") {
+    const cert = S.certs[S.clear] || (S.out && S.out.certificates && S.out.certificates.building_egress);
+    if (cert) { S.tamperRes = runTamperSelfTestJS(cert); renderPanel(); }
+    return;
   }
   if (t.id === "apply") {
     try { S.edited = JSON.parse($("#json").value); const ids = new Set(doorsOf(S.edited).map((d) => d.id)); S.closed = new Set([...S.closed].filter((x) => ids.has(x))); recompute(); }
@@ -1015,70 +1043,153 @@ function verifyCertJS(cert) {
   }
   let totalLeaves = 0;
   const cclaims = cert.continuous_claims || [];
-  if (cert.clearance_mm === 0) {
-    if (cert.continuous_scope !== "whole_room_exact_dyadic") errs.push("bad continuous_scope");
-    const nhi = cert.node_hi || [], nnxt = cert.node_next || [];
-    for (let u = 0; u < n; u++) {
-      if (nhi[u] == null || exitSet.has(u)) continue;
-      const nx = nnxt[u], w = bestWh.get(`${u}:${nx}`);
-      if (w == null || nhi[nx] == null || nhi[u] < w + nhi[nx]) errs.push(`node_hi violation ${u}`);
-    }
-    for (const cc of cclaims) {
-      const vs = cc.vertices, lfs = cc.leaves, s = cc.sub_scale;
-      let maxVLo = 0;
-      for (const v of vs) {
-        if (v.lo > v.hi || nhi[v.witness_node] == null) { errs.push(`cont vertex ${cc.room}`); break; }
+  if (cert.continuous_scope !== "whole_room_exact_fc" && cert.continuous_scope !== "whole_room_exact_dyadic") {
+    errs.push("bad continuous_scope");
+  }
+  const nhi = cert.node_hi || [], nnxt = cert.node_next || [];
+  for (let u = 0; u < n; u++) {
+    if (nhi[u] == null || exitSet.has(u)) continue;
+    const nx = nnxt[u], w = bestWh.get(`${u}:${nx}`);
+    if (w == null || nhi[nx] == null || nhi[u] < w + nhi[nx]) errs.push(`node_hi violation ${u}`);
+  }
+  const gcdB = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b !== 0n) { const t = a % b; a = b; b = t; } return a; };
+  const normR = (n, d) => {
+    if (d < 0n) { n = -n; d = -d; }
+    if (n === 0n) return [0n, 1n];
+    const g = gcdB(n, d);
+    return [n / g, d / g];
+  };
+  const toR = (v) => Array.isArray(v) ? normR(BigInt(v[0]), BigInt(v[1])) : [BigInt(v), 1n];
+  const rAdd = (a, b) => normR(a[0] * b[1] + b[0] * a[1], a[1] * b[1]);
+  const rSub = (a, b) => normR(a[0] * b[1] - b[0] * a[1], a[1] * b[1]);
+  const rMul = (a, b) => normR(a[0] * b[0], a[1] * b[1]);
+  const rKey = (r) => `${r[0]}/${r[1]}`;
+  const segBracketRatJS = (a, b, sc) => {
+    const k = BigInt(Math.floor(sc / 2000));
+    const dx = rSub(a[0], b[0]), dy = rSub(a[1], b[1]);
+    const num = (dx[0] * dx[0] * dy[1] * dy[1] + dy[0] * dy[0] * dx[1] * dx[1]) * k * k;
+    const den = dx[1] * dx[1] * dy[1] * dy[1];
+    const r = isqrtBig(num / den);
+    return [Number(r), Number(r * r * den === num ? r : r + 1n)];
+  };
+  for (const cc of cclaims) {
+    const vs = cc.vertices, lfs = cc.leaves, isRat = cc.coord_mode === "rational", s = cc.sub_scale || 1;
+    let maxVLo = 0;
+    const vPtsR = [];
+    for (const v of vs) {
+      if (v.lo > v.hi || nhi[v.witness_node] == null) { errs.push(`cont vertex ${cc.room}`); break; }
+      let pR, sh;
+      if (isRat) {
+        pR = [toR(v.pt_rat[0]), toR(v.pt_rat[1])];
+        const wnR = pts[v.witness_node].map((x) => [BigInt(x), 1n]);
+        [, sh] = segBracketRatJS(pR, wnR, scale);
+      } else {
+        pR = [[BigInt(v.pt_sub[0]), BigInt(s)], [BigInt(v.pt_sub[1]), BigInt(s)]];
         const wnPt = pts[v.witness_node].map((x) => x * s);
-        const [, sh] = segBracketJS(v.pt_sub, wnPt, scale, s);
-        if (v.witness_wh < sh || v.hi < nhi[v.witness_node] + v.witness_wh) errs.push(`cont witness ${cc.room}`);
-        if (v.lo > maxVLo) maxVLo = v.lo;
+        [, sh] = segBracketJS(v.pt_sub, wnPt, scale, s);
       }
-      if (cc.lo > maxVLo) errs.push(`cont lo > max v.lo ${cc.room}`);
-      let areaSum = 0n;
-      const chain = new Map();
-      const gcdB = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b !== 0n) { const t = a % b; a = b; b = t; } return a; };
-      const addChainSeg = (pa, pb, w) => {
-        const dx = BigInt(pb[0]) - BigInt(pa[0]), dy = BigInt(pb[1]) - BigInt(pa[1]);
-        if (dx === 0n && dy === 0n) return;
-        const g = gcdB(dx, dy), tx = dx / g, ty = dy / g;
-        let ux = tx, uy = ty, sgn = 1;
-        if (tx < 0n || (tx === 0n && ty < 0n)) { ux = -tx; uy = -ty; sgn = -1; }
-        const c = ux * BigInt(pa[1]) - uy * BigInt(pa[0]);
-        const ta = ux * BigInt(pa[0]) + uy * BigInt(pa[1]), tb = ux * BigInt(pb[0]) + uy * BigInt(pb[1]);
-        const t0 = ta < tb ? ta : tb, t1 = ta < tb ? tb : ta;
-        const d = w * sgn, k0 = `${ux},${uy},${c},${t0}`, k1 = `${ux},${uy},${c},${t1}`;
-        chain.set(k0, (chain.get(k0) || 0) + d);
-        chain.set(k1, (chain.get(k1) || 0) - d);
-      };
-      const sB = BigInt(s);
-      const outerS = (cc.outer_2x_mm || []).map((p) => [BigInt(p[0]) * sB, BigInt(p[1]) * sB]);
-      for (let i = 0; i < outerS.length; i++) addChainSeg(outerS[i], outerS[(i + 1) % outerS.length], -1);
-      for (const h of (cc.holes_2x_mm || [])) {
-        const hs = h.map((p) => [BigInt(p[0]) * sB, BigInt(p[1]) * sB]);
-        for (let i = 0; i < hs.length; i++) addChainSeg(hs[i], hs[(i + 1) % hs.length], 1);
-      }
-      for (const lf of lfs) {
-        const p0 = vs[lf[0]].pt_sub, p1 = vs[lf[1]].pt_sub, p2 = vs[lf[2]].pt_sub;
-        const a2 = (BigInt(p1[0]) - BigInt(p0[0])) * (BigInt(p2[1]) - BigInt(p0[1])) - (BigInt(p1[1]) - BigInt(p0[1])) * (BigInt(p2[0]) - BigInt(p0[0]));
-        if (a2 <= 0n) { errs.push(`non-CCW leaf ${cc.room}`); break; }
-        areaSum += a2;
-        addChainSeg(p0, p1, 1); addChainSeg(p1, p2, 1); addChainSeg(p2, p0, 1);
-        const tri = [p0, p1, p2];
-        let uTri = Infinity;
-        for (let i = 0; i < 3; i++) {
-          let mSeg = 0;
-          for (let j = 0; j < 3; j++) if (i !== j) mSeg = Math.max(mSeg, segBracketJS(tri[i], tri[j], scale, s)[1]);
-          uTri = Math.min(uTri, vs[lf[i]].hi + mSeg);
-        }
-        if (uTri > cc.hi) { errs.push(`leaf U(T) > hi ${cc.room}`); break; }
-      }
-      const expArea = BigInt(cc.room_area2_sub_str != null ? cc.room_area2_sub_str : cc.room_area2_sub);
-      if (areaSum !== expArea) errs.push(`cont area mismatch ${cc.room}`);
-      for (const v of chain.values()) if (v !== 0) { errs.push(`cont 1-chain overlap/gap ${cc.room}`); break; }
-      totalLeaves += lfs.length;
+      vPtsR.push(pR);
+      if (v.witness_wh < sh || v.hi < nhi[v.witness_node] + v.witness_wh) errs.push(`cont witness ${cc.room}`);
+      if (v.lo > maxVLo) maxVLo = v.lo;
     }
+    if (cc.lo > maxVLo) errs.push(`cont lo > max v.lo ${cc.room}`);
+    let areaSumR = [0n, 1n];
+    let areaSumI = 0n;
+    const chain = new Map();
+    const addChainSegR = (pa, pb, w) => {
+      const dx = rSub(pb[0], pa[0]), dy = rSub(pb[1], pa[1]);
+      if (dx[0] === 0n && dy[0] === 0n) return;
+      const idx = dx[0] * dy[1], idy = dy[0] * dx[1], g = gcdB(idx, idy);
+      const tx = idx / g, ty = idy / g;
+      let ux = tx, uy = ty, sgn = 1;
+      if (tx < 0n || (tx === 0n && ty < 0n)) { ux = -tx; uy = -ty; sgn = -1; }
+      const uxR = [ux, 1n], uyR = [uy, 1n];
+      const c = rSub(rMul(uxR, pa[1]), rMul(uyR, pa[0]));
+      const ta = rAdd(rMul(uxR, pa[0]), rMul(uyR, pa[1]));
+      const tb = rAdd(rMul(uxR, pb[0]), rMul(uyR, pb[1]));
+      const cmp = ta[0] * tb[1] - tb[0] * ta[1];
+      const t0 = cmp < 0n ? ta : tb, t1 = cmp < 0n ? tb : ta;
+      const d = w * sgn, k0 = `${ux},${uy},${rKey(c)},${rKey(t0)}`, k1 = `${ux},${uy},${rKey(c)},${rKey(t1)}`;
+      chain.set(k0, (chain.get(k0) || 0) + d);
+      chain.set(k1, (chain.get(k1) || 0) - d);
+    };
+    const sB = BigInt(s);
+    if (Array.isArray(cc.fc_boundary_loops) && cc.fc_boundary_loops.length) {
+      for (const lp of cc.fc_boundary_loops) {
+        const lpr = lp.map((p) => isRat ? [toR(p[0]), toR(p[1])] : [[BigInt(p[0]), sB], [BigInt(p[1]), sB]]);
+        for (let i = 0; i < lpr.length; i++) addChainSegR(lpr[i], lpr[(i + 1) % lpr.length], -1);
+      }
+    } else {
+      const outerS = (cc.outer_2x_mm || []).map((p) => [[BigInt(p[0]), 1n], [BigInt(p[1]), 1n]]);
+      for (let i = 0; i < outerS.length; i++) addChainSegR(outerS[i], outerS[(i + 1) % outerS.length], -1);
+      for (const h of (cc.holes_2x_mm || [])) {
+        const hs = h.map((p) => [[BigInt(p[0]), 1n], [BigInt(p[1]), 1n]]);
+        for (let i = 0; i < hs.length; i++) addChainSegR(hs[i], hs[(i + 1) % hs.length], 1);
+      }
+    }
+    for (const lf of lfs) {
+      const p0 = vPtsR[lf[0]], p1 = vPtsR[lf[1]], p2 = vPtsR[lf[2]];
+      if (isRat) {
+        const a2 = rSub(rMul(rSub(p1[0], p0[0]), rSub(p2[1], p0[1])), rMul(rSub(p1[1], p0[1]), rSub(p2[0], p0[0])));
+        if (a2[0] <= 0n) { errs.push(`non-CCW leaf ${cc.room}`); break; }
+        areaSumR = rAdd(areaSumR, a2);
+      } else {
+        const q0 = vs[lf[0]].pt_sub, q1 = vs[lf[1]].pt_sub, q2 = vs[lf[2]].pt_sub;
+        const a2 = (BigInt(q1[0]) - BigInt(q0[0])) * (BigInt(q2[1]) - BigInt(q0[1])) - (BigInt(q1[1]) - BigInt(q0[1])) * (BigInt(q2[0]) - BigInt(q0[0]));
+        if (a2 <= 0n) { errs.push(`non-CCW leaf ${cc.room}`); break; }
+        areaSumI += a2;
+      }
+      addChainSegR(p0, p1, 1); addChainSegR(p1, p2, 1); addChainSegR(p2, p0, 1);
+      let uTri = Infinity;
+      for (let i = 0; i < 3; i++) {
+        let mSeg = 0;
+        for (let j = 0; j < 3; j++) if (i !== j) {
+          mSeg = Math.max(mSeg, isRat ? segBracketRatJS(vPtsR[lf[i]], vPtsR[lf[j]], scale)[1] : segBracketJS(vs[lf[i]].pt_sub, vs[lf[j]].pt_sub, scale, s)[1]);
+        }
+        uTri = Math.min(uTri, vs[lf[i]].hi + mSeg);
+      }
+      if (uTri > cc.hi) { errs.push(`leaf U(T) > hi ${cc.room}`); break; }
+    }
+    if (isRat) {
+      const expR = toR(cc.fc_area2_2x_rat);
+      if (areaSumR[0] !== expR[0] || areaSumR[1] !== expR[1]) errs.push(`cont area mismatch ${cc.room}`);
+    } else {
+      const expStr = cc.fc_area2_str != null ? cc.fc_area2_str : (cc.room_area2_sub_str != null ? cc.room_area2_sub_str : (cc.fc_area2 != null ? cc.fc_area2 : cc.room_area2_sub));
+      if (areaSumI !== BigInt(expStr)) errs.push(`cont area mismatch ${cc.room}`);
+    }
+    for (const v of chain.values()) if (v !== 0) { errs.push(`cont 1-chain overlap/gap ${cc.room}`); break; }
+    totalLeaves += lfs.length;
   }
   return { ok: errs.length === 0, claims: claims.length, cont: cclaims.length, leaves: totalLeaves, edges: edges.length, errors: errs };
+}
+function runTamperSelfTestJS(cert) {
+  const tests = [];
+  const t1 = clone(cert); t1.claims[0].lo += 1;
+  tests.push({ name: "inflated_lo", rejected: !verifyCertJS(t1).ok });
+  const t2 = clone(cert);
+  for (const cl of t2.claims) if (cl.hi > 0) { cl.hi -= 1; cl.lo = Math.min(cl.lo, cl.hi); break; }
+  tests.push({ name: "shrunk_hi", rejected: !verifyCertJS(t2).ok });
+  const t3 = clone(cert); t3.edges[0].wl += 2; t3.edges[0].wh += 2;
+  tests.push({ name: "forged_edge_wl", rejected: !verifyCertJS(t3).ok });
+  const t4 = clone(cert); t4.continuous_claims[0].leaves.pop();
+  tests.push({ name: "dropped_leaf", rejected: !verifyCertJS(t4).ok });
+  const t5 = clone(cert);
+  let dupDone = false;
+  for (const cc of t5.continuous_claims) {
+    const byA = new Map();
+    for (let i = 0; i < cc.leaves.length; i++) {
+      const lf = cc.leaves[i], p0 = cc.vertices[lf[0]].pt_sub, p1 = cc.vertices[lf[1]].pt_sub, p2 = cc.vertices[lf[2]].pt_sub;
+      const a2 = String((BigInt(p1[0]) - BigInt(p0[0])) * (BigInt(p2[1]) - BigInt(p0[1])) - (BigInt(p1[1]) - BigInt(p0[1])) * (BigInt(p2[0]) - BigInt(p0[0])));
+      if (byA.has(a2)) { cc.leaves[i] = cc.leaves[byA.get(a2)].slice(); dupDone = true; break; }
+      byA.set(a2, i);
+    }
+    if (dupDone) break;
+  }
+  tests.push({ name: "equal_area_dup_leaf", rejected: dupDone && !verifyCertJS(t5).ok });
+  const t6 = clone(cert);
+  for (const v of t6.continuous_claims[0].vertices) if (v.witness_wh > 0) { v.witness_wh -= 1; break; }
+  tests.push({ name: "forged_vertex_witness", rejected: !verifyCertJS(t6).ok });
+  return { total: tests.length, rejected: tests.filter((x) => x.rejected).length, tests };
 }
 function exportIfcxData() {
   const doc = withClosed(S.edited, S.closed);
@@ -1127,9 +1238,13 @@ function selftest() {
         const expUnreach = p.key === "brooklyn_walkup" ? 1 : 0;
         for (const c of ["0", "305"]) if (!S.out.scene.egress[c] || S.out.scene.egress[c].unreachable_rooms.length !== expUnreach) fail(`${p.key} egress ${c}`);
         r.max_travel = [S.out.scene.egress["0"].max_building_travel_m, S.out.scene.egress["305"].max_building_travel_m];
-        const cv = verifyCertJS(S.out.certificates && S.out.certificates.building_egress);
-        r.cert = { ok: cv.ok, claims: cv.claims, cont: cv.cont, leaves: cv.leaves };
-        if (!cv.ok || cv.cont === 0 || cv.leaves === 0) fail(`${p.key} JS cert verify: ${cv.errors.join(",")}`);
+        const cv = verifyCertJS(S.certs["0"]);
+        const cv305 = verifyCertJS(S.certs["305"]);
+        const ts = runTamperSelfTestJS(S.certs["0"]);
+        r.cert = { ok: cv.ok, ok305: cv305.ok, claims: cv.claims, cont: cv.cont, leaves: cv.leaves, leaves305: cv305.leaves, tamper: `${ts.rejected}/${ts.total}` };
+        if (!cv.ok || cv.cont === 0 || cv.leaves === 0) fail(`${p.key} JS cert verify 0mm: ${cv.errors.join(",")}`);
+        if (!cv305.ok || cv305.cont === 0 || cv305.leaves === 0) fail(`${p.key} JS cert verify 305mm: ${cv305.errors.join(",")}`);
+        if (ts.rejected !== ts.total) fail(`${p.key} JS tamper suite ${ts.rejected}/${ts.total}`);
         const ix = exportIfcxData();
         if (!ix.ifcx || ix.ifcx.schema !== "ifcx/1") fail(`${p.key} IFCX export failed`);
         r.ifcx_nodes = ix.ifcx.data.length;

@@ -11,7 +11,9 @@
 //! - Honest metric reporting: visibility edges are exact-predicate verified; path lengths are
 //!   f64 sums of square roots with an explicit rounding bound `eps_bound_m` and `clearance_mm: 0`.
 
-use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, proper_cross128, Pt};
+use crate::arrangement::{point_in_ring_rat, LevelOverlay, RPt};
+use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, proper_cross128, BigInt, BigRat, Pt};
+use crate::scene::boundary_loops;
 use crate::slab::{point_in_ring_int, signed_area2, triangulate_simple_ccw, validate_room_region, PtLoc, RoomRegion};
 use serde_json::{json, Value as V};
 use std::cmp::Ordering;
@@ -783,6 +785,16 @@ pub fn clearance_obstacle(a: Pt, b: Pt, c: i64) -> Vec<Pt> {
     convex_hull(&pts)
 }
 
+#[inline]
+fn cmp_ratio_128(an: i128, ad: i128, bn: i128, bd: i128) -> Ordering {
+    if let (Some(lhs), Some(rhs)) = (an.checked_mul(bd), bn.checked_mul(ad)) {
+        lhs.cmp(&rhs)
+    } else {
+        (&BigInt::from_i128(an) * &BigInt::from_i128(bd))
+            .cmp(&(&BigInt::from_i128(bn) * &BigInt::from_i128(ad)))
+    }
+}
+
 /// True iff the CLOSED segment pq meets the OPEN interior of the strictly convex CCW polygon
 /// (Nanbeige T1, audited: correct; seeding L = 0, U = 1 as OPEN bounds is only valid because
 /// int(poly) is open, so a point of [0,1] inside always has inside neighbours in (0,1)).
@@ -804,15 +816,15 @@ pub fn seg_hits_open_convex(p: Pt, q: Pt, poly: &[Pt]) -> bool {
                 return false;
             }
         } else if c1 > 0 {
-            if -c0 * ld > ln * c1 {
+            if cmp_ratio_128(-c0, c1, ln, ld) == Ordering::Greater {
                 ln = -c0;
                 ld = c1;
             }
-        } else if c0 * ud < un * (-c1) {
+        } else if cmp_ratio_128(c0, -c1, un, ud) == Ordering::Less {
             un = c0;
             ud = -c1;
         }
-        if ln * ud >= un * ld {
+        if cmp_ratio_128(ln, ld, un, ud) != Ordering::Less {
             return false;
         }
     }
@@ -2031,16 +2043,42 @@ pub fn build_travel_certificate(
         }));
     }
 
-    // L0.7: whole-room continuous travel claims for clearance_mm == 0
-    let (continuous_scope, continuous_claims) = if clearance_mm == 0 {
-        let mut cclaims = Vec::with_capacity(reachable_rooms.len());
-        for &ri in &reachable_rooms {
-            cclaims.push(build_continuous_claim(ri, &rooms[ri], g, &node_meta, &pot, &node_hi)?);
-        }
-        ("whole_room_exact_dyadic", cclaims)
-    } else {
-        ("clearance_0_only", Vec::new())
-    };
+    // L0.8: whole-room exact F_c continuous travel claims for ALL clearance_mm >= 0
+    let mut continuous_claims: Vec<V> = Vec::new();
+    let mut pinched_unreachable: Vec<V> = Vec::new();
+    let mut empty_fc_rooms: Vec<String> = Vec::new();
+    for &ri in &reachable_rooms {
+        build_continuous_claims_fc(
+            ri,
+            &rooms[ri],
+            clearance_mm,
+            g,
+            &node_meta,
+            &pot,
+            &node_hi,
+            &mut continuous_claims,
+            &mut pinched_unreachable,
+            &mut empty_fc_rooms,
+        )?;
+    }
+
+    // L0.8: include validated 2x-mm room polygons for every room in the run so any
+    // standalone zero-trust verifier can check every discrete `vis` edge against F_c.
+    let mut room_regions_json: Vec<V> = Vec::with_capacity(rooms.len());
+    for r in rooms {
+        let reg2 = RoomRegion {
+            id: r.id.clone(),
+            outer: r.region.outer.iter().map(|&p| [2 * p[0], 2 * p[1]]).collect(),
+            holes: r.region.holes.iter().map(|h| h.iter().map(|&p| [2 * p[0], 2 * p[1]]).collect()).collect(),
+        };
+        let (outer_2x, holes_2x) = validate_room_region(&reg2)?;
+        room_regions_json.push(json!({
+            "room": r.id,
+            "storey": r.storey,
+            "outer_2x_mm": outer_2x,
+            "holes_2x_mm": holes_2x,
+        }));
+    }
 
     // Disconnected components have no edge to any reachable node, so potential 0 satisfies
     // |p[u] - p[v]| <= wl globally without affecting any claimed node.
@@ -2076,9 +2114,12 @@ pub fn build_travel_certificate(
         "potentials": potentials_json,
         "node_hi": node_hi_json,
         "node_next": node_next_json,
+        "room_regions": room_regions_json,
         "claims": claims_json,
-        "continuous_scope": continuous_scope,
+        "continuous_scope": "whole_room_exact_fc",
         "continuous_claims": continuous_claims,
+        "pinched_unreachable_components": pinched_unreachable,
+        "empty_fc_rooms": empty_fc_rooms,
         "unreachable_rooms": unreachable_rooms,
     }))
 }
@@ -2098,6 +2139,201 @@ fn seg_bracket_sub(a: Pt, b: Pt, sub_scale: u128) -> (u128, u128) {
     (q, wh)
 }
 
+fn cross_rat(a: &RPt, b: &RPt, c: &RPt) -> BigRat {
+    &(&(&b.0 - &a.0) * &(&c.1 - &a.1)) - &(&(&b.1 - &a.1) * &(&c.0 - &a.0))
+}
+
+fn seg_bracket_rat(a: &RPt, b: &RPt) -> Res<(u128, u128)> {
+    let dx = &a.0 - &b.0;
+    let dy = &a.1 - &b.1;
+    let d2 = &(&dx * &dx) + &(&dy * &dy);
+    let m = &d2 * &BigRat::from_i128(1_000_000);
+    let (q, rem) = m.num.div_rem_nonneg(&m.den);
+    let r = q.isqrt();
+    let r_u = r.to_u128().ok_or("CERT_OVERFLOW")?;
+    let exact = rem.is_zero() && (&r * &r) == q;
+    Ok((r_u, if exact { r_u } else { r_u + 1 }))
+}
+
+fn point_in_convex_ccw_rat(x: &BigRat, y: &BigRat, poly: &[RPt]) -> bool {
+    let n = poly.len();
+    for i in 0..n {
+        let a = &poly[i];
+        let b = &poly[(i + 1) % n];
+        let cr = &(&(&b.0 - &a.0) * &(y - &a.1)) - &(&(&b.1 - &a.1) * &(x - &a.0));
+        if cr.signum() < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Strip collinear boundary points on a convex CCW BigRat polygon and fan-triangulate into strictly CCW triangles.
+fn triangulate_convex_rat(poly: &[RPt]) -> Vec<[RPt; 3]> {
+    let n = poly.len();
+    let mut clean: Vec<RPt> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = &poly[(i + n - 1) % n];
+        let b = &poly[i];
+        let c = &poly[(i + 1) % n];
+        if !cross_rat(a, b, c).is_zero() {
+            clean.push(b.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for k in 1..clean.len().saturating_sub(1) {
+        let cr = cross_rat(&clean[0], &clean[k], &clean[k + 1]);
+        if cr.is_pos() {
+            out.push([clean[0].clone(), clean[k].clone(), clean[k + 1].clone()]);
+        }
+    }
+    out
+}
+
+/// Exact regularized visibility in `F_c = cl(int(R \ union(obs)))` on scaled integer coordinates.
+fn fc_visible_sub(
+    outer: &[Pt],
+    holes: &[Vec<Pt>],
+    obs: &[Vec<Pt>],
+    p: Pt,
+    q: Pt,
+) -> bool {
+    if obs.is_empty() {
+        return segment_visible(outer, holes, p, q);
+    }
+    for o in obs {
+        if seg_hits_open_convex(p, q, o) {
+            return false;
+        }
+    }
+    if !segment_visible(outer, holes, p, q) {
+        return false;
+    }
+    if p == q {
+        return true;
+    }
+    let (bx0, bx1) = (p[0].min(q[0]), p[0].max(q[0]));
+    let (by0, by1) = (p[1].min(q[1]), p[1].max(q[1]));
+    let dx = q[0] as i128 - p[0] as i128;
+    let dy = q[1] as i128 - p[1] as i128;
+    let dd = dx * dx + dy * dy;
+    let mut hits: Vec<(i128, Pt)> = vec![(0, p), (dd, q)];
+    for ring in std::iter::once(outer).chain(holes.iter().chain(obs.iter()).map(|h| h.as_slice())) {
+        for &a in ring {
+            if bx0 <= a[0] && a[0] <= bx1 && by0 <= a[1] && a[1] <= by1 && cross128(p, q, a) == 0 {
+                hits.push(((a[0] as i128 - p[0] as i128) * dx + (a[1] as i128 - p[1] as i128) * dy, a));
+            }
+        }
+    }
+    let co = ring_is_ccw(outer);
+    let hc: Vec<bool> = holes.iter().map(|h| ring_is_ccw(h)).collect();
+    let half = |d: (i128, i128)| -> u8 {
+        if d.1 > 0 || (d.1 == 0 && d.0 > 0) { 0 } else { 1 }
+    };
+    let cmp_dir = |a: &(i128, i128), b: &(i128, i128)| -> Ordering {
+        let (ha, hb) = (half(*a), half(*b));
+        if ha != hb {
+            return ha.cmp(&hb);
+        }
+        0.cmp(&xcross(*a, *b))
+    };
+
+    // Obstacle pinch-vertex guard on strictly interior hits
+    for &(t, v) in &hits[2..] {
+        if t <= 0 || t >= dd {
+            continue;
+        }
+        let mut rays: Vec<(i128, i128)> = Vec::new();
+        for ring in std::iter::once(outer).chain(holes.iter().chain(obs.iter()).map(|h| h.as_slice())) {
+            let rn = ring.len();
+            for i in 0..rn {
+                if ring[i] == v {
+                    rays.push(vsub(ring[(i + rn - 1) % rn], v));
+                    rays.push(vsub(ring[(i + 1) % rn], v));
+                }
+            }
+        }
+        if rays.len() <= 2 {
+            continue;
+        }
+        rays.sort_by(cmp_dir);
+        let mut b_rays: Vec<(i128, i128)> = Vec::new();
+        for r in rays {
+            if b_rays.last().map_or(true, |last| cmp_dir(last, &r) != Ordering::Equal) {
+                b_rays.push(r);
+            }
+        }
+        let m = b_rays.len();
+        let v2 = dbl(v);
+        let mut sector_free = vec![false; m];
+        for i in 0..m {
+            let a = b_rays[i];
+            let b = b_rays[(i + 1) % m];
+            let la = a.0.abs() + a.1.abs();
+            let lb = b.0.abs() + b.1.abs();
+            let cr = xcross(a, b);
+            let bis_raw = if cr > 0 {
+                (a.0 * lb + b.0 * la, a.1 * lb + b.1 * la)
+            } else if cr < 0 {
+                (-(a.0 * lb + b.0 * la), -(a.1 * lb + b.1 * la))
+            } else {
+                (-a.1, a.0)
+            };
+            let bg = gcd128(bis_raw.0, bis_raw.1).max(1);
+            let bis = (bis_raw.0 / bg, bis_raw.1 / bg);
+            sector_free[i] = local_status_half(v2, bis, outer, co) == PtLoc::In
+                && holes.iter().zip(&hc).all(|(h, &c)| local_status_half(v2, bis, h, c) == PtLoc::Out)
+                && obs.iter().all(|o| local_status_half(v2, bis, o, true) == PtLoc::Out);
+        }
+        let dir_sectors = |d: (i128, i128)| -> Vec<usize> {
+            for i in 0..m {
+                if cmp_dir(&b_rays[i], &d) == Ordering::Equal {
+                    let mut s = Vec::new();
+                    if sector_free[(i + m - 1) % m] {
+                        s.push((i + m - 1) % m);
+                    }
+                    if sector_free[i] {
+                        s.push(i);
+                    }
+                    return s;
+                }
+            }
+            let pos = b_rays.partition_point(|r| cmp_dir(r, &d) == Ordering::Less);
+            let sec = if pos == 0 { m - 1 } else { pos - 1 };
+            if sector_free[sec] { vec![sec] } else { vec![] }
+        };
+        let s_in = dir_sectors(vsub(p, v));
+        let s_out = dir_sectors(vsub(q, v));
+        if !s_in.iter().any(|si| s_out.contains(si)) {
+            return false;
+        }
+    }
+
+    // Regularized midpoint check against obstacles too (rejects 1-D corridors along obstacle seams)
+    hits.sort_unstable_by_key(|h| h.0);
+    hits.dedup_by_key(|h| h.0);
+    for w in hits.windows(2) {
+        let m2 = [w[0].1[0] + w[1].1[0], w[0].1[1] + w[1].1[1]];
+        let on_obs = obs.iter().any(|o| point_in_ring_half(m2, o) == PtLoc::On);
+        if on_obs {
+            let mut ok_n = false;
+            for nrm in [(-dy, dx), (dy, -dx)] {
+                if local_status_half(m2, nrm, outer, co) == PtLoc::In
+                    && holes.iter().zip(&hc).all(|(h, &c)| local_status_half(m2, nrm, h, c) == PtLoc::Out)
+                    && obs.iter().all(|o| local_status_half(m2, nrm, o, true) == PtLoc::Out)
+                {
+                    ok_n = true;
+                    break;
+                }
+            }
+            if !ok_n {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Clone, Eq, PartialEq)]
 struct TriState {
     u: u128,
@@ -2115,19 +2351,38 @@ impl PartialOrd for TriState {
     }
 }
 
-/// Exact branch-and-bound dyadic triangle bisection over the entire free space F_0 of room `ri`
-/// (ported from audited S4K1/S4K2). Stops at `hi - lo <= 1500` units (0.75 mm) or `2048` leaves.
-fn build_continuous_claim(
+#[derive(Clone, Eq, PartialEq)]
+struct RatTriState {
+    u: u128,
+    uid: usize,
+    tri: [RPt; 3],
+}
+impl Ord for RatTriState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.u.cmp(&other.u).then_with(|| other.uid.cmp(&self.uid))
+    }
+}
+impl PartialOrd for RatTriState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Materialize exact `F_c = cl(int(R \ union(O_e)))` for room `ri` and compute whole-room
+/// continuous branch-and-bound certificates on each reachable connected component of `F_c`.
+#[allow(clippy::too_many_arguments)]
+fn build_continuous_claims_fc(
     ri: usize,
     room: &EgressRoomInput,
+    clearance_mm: i64,
     g: &EgressGraph,
     node_meta: &[Option<(usize, Pt)>],
     pot: &[u128],
     node_hi: &[Option<u128>],
-) -> Res<V> {
-    const TOL_UNITS: u128 = 1500;
-    const MAX_LEAVES: usize = 2048;
-
+    out_claims: &mut Vec<V>,
+    pinched_unreachable: &mut Vec<V>,
+    empty_fc_rooms: &mut Vec<String>,
+) -> Res<()> {
     let reg2 = RoomRegion {
         id: room.id.clone(),
         outer: room.region.outer.iter().map(|&p| [2 * p[0], 2 * p[1]]).collect(),
@@ -2142,50 +2397,295 @@ fn build_continuous_claim(
         return Err("CONTINUOUS_NONPOSITIVE_AREA".into());
     }
 
-    let max_abs_2x = outer_2x
-        .iter()
-        .chain(holes_2x.iter().flatten())
-        .map(|p| p[0].abs().max(p[1].abs()) as u128)
-        .max()
-        .unwrap_or(1);
-    let mut sub_scale = 256u64;
-    for s in [16384u64, 8192, 4096, 2048, 1024, 512, 256] {
-        let s128 = s as u128;
-        let area_ok = (area2_2x as u128).checked_mul(s128 * s128).map_or(false, |v| v <= u64::MAX as u128);
-        let coord_ok = max_abs_2x * s128 <= (i64::MAX as u128) / 8;
-        if area_ok && coord_ok {
-            sub_scale = s;
-            break;
-        }
-    }
-    let s64 = sub_scale as i64;
-    let s128 = sub_scale as u128;
-    let room_area2_sub = as_u64((area2_2x as u128) * s128 * s128)?;
-
-    let base_tris = if holes_2x.is_empty() {
-        triangulate_simple_ccw(&outer_2x)?
-    } else {
-        crate::building::triangulate_polygon_with_holes(&outer_2x, &holes_2x)?
-    };
-    let scale_pt = |p: Pt| -> Pt { [p[0] * s64, p[1] * s64] };
-    let outer_sub: Vec<Pt> = outer_2x.iter().copied().map(scale_pt).collect();
-    let holes_sub: Vec<Vec<Pt>> = holes_2x.iter().map(|h| h.iter().copied().map(scale_pt).collect()).collect();
-
-    let mut room_nodes: Vec<(usize, Pt, u128, u128)> = Vec::new();
+    let mut room_nodes_2x: Vec<(usize, Pt, u128, u128)> = Vec::new();
     for uid in 0..g.nodes.len() {
         if let Some((r_idx, pt_2x)) = node_meta[uid] {
             if r_idx == ri {
                 if let Some(nhi) = node_hi[uid] {
                     if pot[uid] < u128::MAX {
-                        room_nodes.push((uid, scale_pt(pt_2x), pot[uid], nhi));
+                        room_nodes_2x.push((uid, pt_2x, pot[uid], nhi));
                     }
                 }
             }
         }
     }
-    if room_nodes.is_empty() {
+    if room_nodes_2x.is_empty() {
         return Err(format!("CONTINUOUS_NO_ROOM_NODES {}", room.id));
     }
+
+    let c2 = 2 * clearance_mm;
+    let mut obstacles_2x: Vec<Vec<Pt>> = Vec::new();
+    if c2 > 0 {
+        for ring in std::iter::once(&outer_2x).chain(holes_2x.iter()) {
+            for i in 0..ring.len() {
+                obstacles_2x.push(clearance_obstacle(ring[i], ring[(i + 1) % ring.len()], c2));
+            }
+        }
+    }
+
+    struct CompData {
+        base_tris: Vec<[RPt; 3]>,
+        loops: Vec<Vec<RPt>>,
+        area2_2x: BigRat,
+        nodes: Vec<(usize, Pt, u128, u128)>,
+    }
+
+    let comps: Vec<CompData> = if clearance_mm == 0 {
+        let base_tris_i = if holes_2x.is_empty() {
+            triangulate_simple_ccw(&outer_2x)?
+        } else {
+            crate::building::triangulate_polygon_with_holes(&outer_2x, &holes_2x)?
+        };
+        let to_rpt = |p: Pt| -> RPt { (BigRat::from_i128(p[0] as i128), BigRat::from_i128(p[1] as i128)) };
+        let base_tris: Vec<[RPt; 3]> = base_tris_i.iter().map(|t| [to_rpt(t[0]), to_rpt(t[1]), to_rpt(t[2])]).collect();
+        let mut loops: Vec<Vec<RPt>> = vec![outer_2x.iter().copied().map(to_rpt).collect()];
+        for h in &holes_2x {
+            loops.push(h.iter().rev().copied().map(to_rpt).collect());
+        }
+        vec![CompData {
+            base_tris,
+            loops,
+            area2_2x: BigRat::from_i128(area2_2x),
+            nodes: room_nodes_2x,
+        }]
+    } else {
+        // Explicit exact F_c = cl(int(R \ union(O_e))) via LevelOverlay
+        let mut segs: Vec<(Pt, Pt)> = Vec::new();
+        for ring in std::iter::once(&outer_2x).chain(holes_2x.iter()).chain(obstacles_2x.iter()) {
+            for i in 0..ring.len() {
+                segs.push((ring[i], ring[(i + 1) % ring.len()]));
+            }
+        }
+        let ov = LevelOverlay::build(&segs, |sx, sy| {
+            let in_r = point_in_ring_rat(sx, sy, &outer_2x) == Some(true)
+                && holes_2x.iter().all(|h| point_in_ring_rat(sx, sy, h) == Some(false));
+            if !in_r {
+                return Ok((None, None));
+            }
+            let free = obstacles_2x.iter().all(|o| point_in_ring_rat(sx, sy, o) == Some(false));
+            Ok((if free { Some(0) } else { None }, None))
+        })?;
+        if ov.faces.is_empty() {
+            empty_fc_rooms.push(room.id.clone());
+            return Ok(());
+        }
+        // Edge-connected components of F_c trapezoids
+        let nf = ov.faces.len();
+        let mut edge_owners: Map<(usize, usize), Vec<usize>> = Map::new();
+        for (fi, f) in ov.faces.iter().enumerate() {
+            let m = f.verts.len();
+            for k in 0..m {
+                let (u, v) = (f.verts[k], f.verts[(k + 1) % m]);
+                edge_owners.entry((u.min(v), u.max(v))).or_default().push(fi);
+            }
+        }
+        let mut fadj: Vec<Vec<usize>> = vec![Vec::new(); nf];
+        for owners in edge_owners.values() {
+            if owners.len() >= 2 {
+                for a in 0..owners.len() {
+                    for b in (a + 1)..owners.len() {
+                        fadj[owners[a]].push(owners[b]);
+                        fadj[owners[b]].push(owners[a]);
+                    }
+                }
+            }
+        }
+        let mut seen = vec![false; nf];
+        let mut out_comps = Vec::new();
+        for fi in 0..nf {
+            if seen[fi] {
+                continue;
+            }
+            seen[fi] = true;
+            let mut q = vec![fi];
+            let mut comp_fis = Vec::new();
+            let mut head = 0usize;
+            while head < q.len() {
+                let u = q[head];
+                head += 1;
+                comp_fis.push(u);
+                for &v in &fadj[u] {
+                    if !seen[v] {
+                        seen[v] = true;
+                        q.push(v);
+                    }
+                }
+            }
+            comp_fis.sort_unstable();
+            let comp_faces: Vec<Vec<usize>> = comp_fis.iter().map(|&idx| ov.faces[idx].verts.clone()).collect();
+            let loops_idx = boundary_loops(&ov.verts, &comp_faces)?;
+            let loops: Vec<Vec<RPt>> = loops_idx
+                .iter()
+                .map(|lp| lp.iter().map(|&vid| ov.verts[vid].clone()).collect())
+                .collect();
+            let mut comp_area2 = BigRat::zero();
+            let mut comp_tris: Vec<[RPt; 3]> = Vec::new();
+            let mut face_polys: Vec<Vec<RPt>> = Vec::with_capacity(comp_fis.len());
+            for &idx in &comp_fis {
+                comp_area2 = &comp_area2 + &ov.faces[idx].area2;
+                let poly: Vec<RPt> = ov.faces[idx].verts.iter().map(|&vid| ov.verts[vid].clone()).collect();
+                comp_tris.extend(triangulate_convex_rat(&poly));
+                face_polys.push(poly);
+            }
+            let comp_nodes: Vec<(usize, Pt, u128, u128)> = room_nodes_2x
+                .iter()
+                .filter(|&&(_, pt, _, _)| {
+                    let rx = BigRat::from_i128(pt[0] as i128);
+                    let ry = BigRat::from_i128(pt[1] as i128);
+                    face_polys.iter().any(|fp| point_in_convex_ccw_rat(&rx, &ry, fp))
+                })
+                .copied()
+                .collect();
+            out_comps.push(CompData {
+                base_tris: comp_tris,
+                loops,
+                area2_2x: comp_area2,
+                nodes: comp_nodes,
+            });
+        }
+        out_comps
+    };
+
+    let n_comps = comps.len();
+    for (ci, comp) in comps.into_iter().enumerate() {
+        if comp.nodes.is_empty() {
+            let loops_json: Vec<Vec<[[String; 2]; 2]>> = comp
+                .loops
+                .iter()
+                .map(|lp| lp.iter().map(|p| [p.0.as_dec_pair(), p.1.as_dec_pair()]).collect())
+                .collect();
+            pinched_unreachable.push(json!({
+                "room": room.id,
+                "storey": room.storey,
+                "component": ci,
+                "fc_area2_2x_rat": comp.area2_2x.as_dec_pair(),
+                "fc_boundary_loops_2x_rat": loops_json,
+            }));
+            continue;
+        }
+
+        // Compute LCM of all vertex denominators in this F_c component
+        let mut lcm_den = BigInt::one();
+        for p in comp
+            .base_tris
+            .iter()
+            .flatten()
+            .chain(comp.loops.iter().flatten())
+        {
+            lcm_den = BigInt::lcm(&lcm_den, &p.0.den);
+            lcm_den = BigInt::lcm(&lcm_den, &p.1.den);
+        }
+        // Also consider outer/hole/obstacle bounding box
+        let max_abs_2x: u128 = outer_2x
+            .iter()
+            .chain(holes_2x.iter().flatten())
+            .chain(obstacles_2x.iter().flatten())
+            .map(|p| p[0].abs().max(p[1].abs()) as u128)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+
+        let mut chosen_sub_scale: Option<u64> = None;
+        if let Some(d_u128) = lcm_den.to_u128() {
+            for pow2 in [16384u128, 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1] {
+                if let Some(s128) = d_u128.checked_mul(pow2) {
+                    if let Ok(s64) = u64::try_from(s128) {
+                        let coord_ok = max_abs_2x.checked_mul(s128).map_or(false, |v| v <= 100_000_000_000u128);
+                        let area2_scaled = &comp.area2_2x * &BigRat::from_i128((s128 * s128) as i128);
+                        let area_ok = area2_scaled.den == BigInt::one()
+                            && area2_scaled.num.to_u128().map_or(false, |v| v <= u64::MAX as u128);
+                        if coord_ok && area_ok {
+                            chosen_sub_scale = Some(s64);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let claim = if let Some(sub_scale) = chosen_sub_scale {
+            build_fc_cover_sub(
+                room,
+                clearance_mm,
+                ci,
+                n_comps,
+                sub_scale,
+                &outer_2x,
+                &holes_2x,
+                &obstacles_2x,
+                &comp.base_tris,
+                &comp.loops,
+                &comp.area2_2x,
+                &comp.nodes,
+            )?
+        } else {
+            build_fc_cover_rat(
+                room,
+                clearance_mm,
+                ci,
+                n_comps,
+                &outer_2x,
+                &holes_2x,
+                &obstacles_2x,
+                &comp.base_tris,
+                &comp.loops,
+                &comp.area2_2x,
+                &comp.nodes,
+            )?
+        };
+        out_claims.push(claim);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fc_cover_sub(
+    room: &EgressRoomInput,
+    clearance_mm: i64,
+    comp_idx: usize,
+    comp_count: usize,
+    sub_scale: u64,
+    outer_2x: &[Pt],
+    holes_2x: &[Vec<Pt>],
+    obstacles_2x: &[Vec<Pt>],
+    base_tris_rat: &[[RPt; 3]],
+    loops_rat: &[Vec<RPt>],
+    fc_area2_2x: &BigRat,
+    comp_nodes_2x: &[(usize, Pt, u128, u128)],
+) -> Res<V> {
+    const TOL_UNITS: u128 = 1500;
+    const MAX_LEAVES: usize = 2048;
+
+    let s64 = sub_scale as i64;
+    let s128 = sub_scale as u128;
+    let s_rat = BigRat::from_i128(s128 as i128);
+    let to_sub = |p: &RPt| -> Res<Pt> {
+        let xr = &p.0 * &s_rat;
+        let yr = &p.1 * &s_rat;
+        if xr.den != BigInt::one() || yr.den != BigInt::one() {
+            return Err("FC_NON_INTEGER_SUB_COORD".into());
+        }
+        let xi = xr.num.to_i128().and_then(|v| i64::try_from(v).ok()).ok_or("FC_COORD_OVERFLOW")?;
+        let yi = yr.num.to_i128().and_then(|v| i64::try_from(v).ok()).ok_or("FC_COORD_OVERFLOW")?;
+        Ok([xi, yi])
+    };
+    let scale_pt = |p: Pt| -> Pt { [p[0] * s64, p[1] * s64] };
+
+    let outer_sub: Vec<Pt> = outer_2x.iter().copied().map(scale_pt).collect();
+    let holes_sub: Vec<Vec<Pt>> = holes_2x.iter().map(|h| h.iter().copied().map(scale_pt).collect()).collect();
+    let obs_sub: Vec<Vec<Pt>> = obstacles_2x.iter().map(|o| o.iter().copied().map(scale_pt).collect()).collect();
+    let room_nodes: Vec<(usize, Pt, u128, u128)> = comp_nodes_2x
+        .iter()
+        .map(|&(uid, pt, p_u, h_u)| (uid, scale_pt(pt), p_u, h_u))
+        .collect();
+
+    let fc_loops_sub: Vec<Vec<Pt>> = loops_rat
+        .iter()
+        .map(|lp| lp.iter().map(to_sub).collect::<Res<Vec<_>>>())
+        .collect::<Res<Vec<_>>>()?;
+
+    let area2_scaled = fc_area2_2x * &BigRat::from_i128((s128 * s128) as i128);
+    let fc_area2_sub = as_u64(area2_scaled.num.to_u128().ok_or("FC_AREA_OVERFLOW")?)?;
 
     #[derive(Clone, Copy)]
     struct VertInfo {
@@ -2213,7 +2713,7 @@ fn build_continuous_claim(
             if clo >= best_lo && chi >= best_hi {
                 continue;
             }
-            if segment_visible(&outer_sub, &holes_sub, pt, u_sub) {
+            if fc_visible_sub(&outer_sub, &holes_sub, &obs_sub, pt, u_sub) {
                 if clo < best_lo {
                     best_lo = clo;
                 }
@@ -2254,8 +2754,8 @@ fn build_continuous_claim(
     let mut max_lo = 0u128;
     let mut uid_seq = 0usize;
 
-    for t2x in base_tris {
-        let t = [scale_pt(t2x[0]), scale_pt(t2x[1]), scale_pt(t2x[2])];
+    for tr in base_tris_rat {
+        let t = [to_sub(&tr[0])?, to_sub(&tr[1])?, to_sub(&tr[2])?];
         let (u, l) = tri_bounds(t)?;
         max_lo = max_lo.max(l);
         pq.push(TriState { u, uid: uid_seq, tri: t });
@@ -2311,7 +2811,6 @@ fn build_continuous_claim(
     let mut all_leaves: Vec<[Pt; 3]> = pq.into_iter().map(|x| x.tri).chain(frozen.into_iter().map(|x| x.1)).collect();
     all_leaves.sort();
 
-    // Deterministic indexed vertex & leaf serialization + exact area2 conservation check
     let mut pt_index: Map<Pt, usize> = Map::new();
     for t in &all_leaves {
         for &p in t {
@@ -2349,18 +2848,25 @@ fn build_continuous_claim(
         sum_area2 += a2;
         leaves_json.push([pt_index[&t[0]], pt_index[&t[1]], pt_index[&t[2]]]);
     }
-    if sum_area2 != (room_area2_sub as i128) {
-        return Err(format!("CONTINUOUS_AREA_MISMATCH got={sum_area2} expected={room_area2_sub}"));
+    if sum_area2 != (fc_area2_sub as i128) {
+        return Err(format!("CONTINUOUS_AREA_MISMATCH got={sum_area2} expected={fc_area2_sub}"));
     }
 
     Ok(json!({
         "room": room.id,
         "storey": room.storey,
+        "clearance_mm": clearance_mm,
+        "component": comp_idx,
+        "component_count": comp_count,
+        "coord_mode": "sub_scale",
         "scale": CERT_SCALE as u64,
         "sub_scale": sub_scale,
         "outer_2x_mm": outer_2x,
         "holes_2x_mm": holes_2x,
-        "room_area2_sub": room_area2_sub,
+        "fc_boundary_loops": fc_loops_sub,
+        "fc_area2": fc_area2_sub,
+        "fc_area2_2x_rat": fc_area2_2x.as_dec_pair(),
+        "room_area2_sub": fc_area2_sub,
         "lo": as_u64(max_lo)?,
         "hi": as_u64(hi_cont)?,
         "lo_m": max_lo as f64 / CERT_SCALE as f64,
@@ -2368,6 +2874,298 @@ fn build_continuous_claim(
         "converged": converged,
         "leaf_count": leaves_json.len(),
         "worst_pt_sub": worst_pt_sub,
+        "leaves": leaves_json,
+        "vertices": vertices_json,
+    }))
+}
+
+/// Exact BigRat fallback when LCM of `F_c` vertex denominators exceeds safe i64 sub-grid bounds.
+#[allow(clippy::too_many_arguments)]
+fn build_fc_cover_rat(
+    room: &EgressRoomInput,
+    clearance_mm: i64,
+    comp_idx: usize,
+    comp_count: usize,
+    outer_2x: &[Pt],
+    holes_2x: &[Vec<Pt>],
+    obstacles_2x: &[Vec<Pt>],
+    base_tris_rat: &[[RPt; 3]],
+    loops_rat: &[Vec<RPt>],
+    fc_area2_2x: &BigRat,
+    comp_nodes_2x: &[(usize, Pt, u128, u128)],
+) -> Res<V> {
+    const TOL_UNITS: u128 = 1500;
+    const MAX_LEAVES: usize = 2048;
+
+    let to_rpt_ring = |ring: &[Pt]| -> Vec<RPt> {
+        ring.iter()
+            .map(|&p| (BigRat::from_i128(p[0] as i128), BigRat::from_i128(p[1] as i128)))
+            .collect()
+    };
+    let obs_rat: Vec<Vec<RPt>> = obstacles_2x.iter().map(|o| to_rpt_ring(o)).collect();
+    let room_nodes: Vec<(usize, RPt, u128, u128)> = comp_nodes_2x
+        .iter()
+        .map(|&(uid, pt, p_u, h_u)| (uid, (BigRat::from_i128(pt[0] as i128), BigRat::from_i128(pt[1] as i128)), p_u, h_u))
+        .collect();
+
+    let seg_hits_open_convex_rat = |p: &RPt, q: &RPt, poly: &[RPt]| -> bool {
+        let dx = &q.0 - &p.0;
+        let dy = &q.1 - &p.1;
+        let mut lo = BigRat::zero();
+        let mut hi = BigRat::from_i128(1);
+        let n = poly.len();
+        for i in 0..n {
+            let a = &poly[i];
+            let b = &poly[(i + 1) % n];
+            let ex = &b.0 - &a.0;
+            let ey = &b.1 - &a.1;
+            let c0 = &(&ex * &(&p.1 - &a.1)) - &(&ey * &(&p.0 - &a.0));
+            let c1 = &(&ex * &dy) - &(&ey * &dx);
+            match c1.signum() {
+                0 => {
+                    if !c0.is_pos() {
+                        return false;
+                    }
+                }
+                1 => {
+                    let t = &(-&c0) / &c1;
+                    if t > lo {
+                        lo = t;
+                    }
+                }
+                _ => {
+                    let t = &c0 / &(-&c1);
+                    if t < hi {
+                        hi = t;
+                    }
+                }
+            }
+            if lo >= hi {
+                return false;
+            }
+        }
+        true
+    };
+
+    let fc_visible_rat = |p: &RPt, q: &RPt| -> bool {
+        for o in &obs_rat {
+            if seg_hits_open_convex_rat(p, q, o) {
+                return false;
+            }
+        }
+        if p == q {
+            return point_in_ring_rat(&p.0, &p.1, outer_2x) != Some(false)
+                && holes_2x.iter().all(|h| point_in_ring_rat(&p.0, &p.1, h) != Some(true));
+        }
+        // Check proper crossing against outer_2x / holes_2x and sub-segment midpoints
+        let dx = &q.0 - &p.0;
+        let dy = &q.1 - &p.1;
+        let mut ts: Set<BigRat> = Set::new();
+        ts.insert(BigRat::zero());
+        ts.insert(BigRat::from_i128(1));
+        for ring in std::iter::once(outer_2x).chain(holes_2x.iter().map(|h| h.as_slice())) {
+            let rn = ring.len();
+            for i in 0..rn {
+                let a = (BigRat::from_i128(ring[i][0] as i128), BigRat::from_i128(ring[i][1] as i128));
+                let b = (BigRat::from_i128(ring[(i + 1) % rn][0] as i128), BigRat::from_i128(ring[(i + 1) % rn][1] as i128));
+                let c1 = cross_rat(p, q, &a).signum();
+                let c2 = cross_rat(p, q, &b).signum();
+                let c3 = cross_rat(&a, &b, p).signum();
+                let c4 = cross_rat(&a, &b, q).signum();
+                if c1 * c2 < 0 && c3 * c4 < 0 {
+                    return false;
+                }
+                if cross_rat(p, q, &a).is_zero() {
+                    let t = if !dx.is_zero() { &(&a.0 - &p.0) / &dx } else { &(&a.1 - &p.1) / &dy };
+                    if t >= BigRat::zero() && t <= BigRat::from_i128(1) {
+                        ts.insert(t);
+                    }
+                }
+            }
+        }
+        let two = BigRat::from_i128(2);
+        let tvec: Vec<BigRat> = ts.into_iter().collect();
+        for w in tvec.windows(2) {
+            let tm = &(&w[0] + &w[1]) / &two;
+            let mx = &p.0 + &(&tm * &dx);
+            let my = &p.1 + &(&tm * &dy);
+            if point_in_ring_rat(&mx, &my, outer_2x) == Some(false)
+                || holes_2x.iter().any(|h| point_in_ring_rat(&mx, &my, h) == Some(true))
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    #[derive(Clone, Copy)]
+    struct VertInfo {
+        lo: u128,
+        hi: u128,
+        witness_node: usize,
+        witness_wh: u128,
+    }
+    let mut vcache: Map<RPt, VertInfo> = Map::new();
+    let mut eval_pt = |pt: &RPt| -> Res<VertInfo> {
+        if let Some(&v) = vcache.get(pt) {
+            return Ok(v);
+        }
+        let mut cands: Vec<(u128, u128, u128, usize, usize)> = Vec::with_capacity(room_nodes.len());
+        for (idx, &(uid, ref u_pt, u_pot, u_hi)) in room_nodes.iter().enumerate() {
+            let (sl, sh) = seg_bracket_rat(pt, u_pt)?;
+            cands.push((u_pot + sl, u_hi + sh, sh, uid, idx));
+        }
+        cands.sort_unstable_by_key(|c| (c.0, c.1, c.3));
+        let mut best_lo = u128::MAX;
+        let mut best_hi = u128::MAX;
+        let mut best_node = 0usize;
+        let mut best_wh = 0u128;
+        for (clo, chi, sh, uid, idx) in cands {
+            if clo >= best_lo && chi >= best_hi {
+                continue;
+            }
+            if fc_visible_rat(pt, &room_nodes[idx].1) {
+                if clo < best_lo {
+                    best_lo = clo;
+                }
+                if chi < best_hi {
+                    best_hi = chi;
+                    best_node = uid;
+                    best_wh = sh;
+                }
+            }
+        }
+        if best_lo == u128::MAX || best_hi == u128::MAX {
+            return Err(format!("CONTINUOUS_VERTEX_UNREACHABLE_RAT {}", room.id));
+        }
+        let info = VertInfo { lo: best_lo, hi: best_hi, witness_node: best_node, witness_wh: best_wh };
+        vcache.insert(pt.clone(), info);
+        Ok(info)
+    };
+
+    let mut tri_bounds = |t: &[RPt; 3]| -> Res<(u128, u128)> {
+        let vs = [eval_pt(&t[0])?, eval_pt(&t[1])?, eval_pt(&t[2])?];
+        let mut u_min = u128::MAX;
+        let mut l_max = 0u128;
+        for i in 0..3 {
+            l_max = l_max.max(vs[i].lo);
+            let mut max_seg = 0u128;
+            for j in 0..3 {
+                if i != j {
+                    max_seg = max_seg.max(seg_bracket_rat(&t[i], &t[j])?.1);
+                }
+            }
+            u_min = u_min.min(vs[i].hi + max_seg);
+        }
+        Ok((u_min, l_max))
+    };
+
+    let mut pq: BinaryHeap<RatTriState> = BinaryHeap::new();
+    let mut max_lo = 0u128;
+    let mut uid_seq = 0usize;
+    for t in base_tris_rat {
+        let (u, l) = tri_bounds(t)?;
+        max_lo = max_lo.max(l);
+        pq.push(RatTriState { u, uid: uid_seq, tri: t.clone() });
+        uid_seq += 1;
+    }
+
+    let two = BigRat::from_i128(2);
+    while let Some(top) = pq.peek() {
+        if pq.len() >= MAX_LEAVES || top.u.saturating_sub(max_lo) <= TOL_UNITS {
+            break;
+        }
+        let ts = pq.pop().unwrap();
+        let t = ts.tri;
+        let mut best = (0usize, 1usize, 2usize, BigRat::zero());
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = 3 - i - j;
+            let dx = &t[i].0 - &t[j].0;
+            let dy = &t[i].1 - &t[j].1;
+            let l2 = &(&dx * &dx) + &(&dy * &dy);
+            if i == 0 || l2 > best.3 {
+                best = (i, j, k, l2);
+            }
+        }
+        let (i, j, k, _) = best;
+        let m = (&(&t[i].0 + &t[j].0) / &two, &(&t[i].1 + &t[j].1) / &two);
+        for c in [[t[i].clone(), m.clone(), t[k].clone()], [m, t[j].clone(), t[k].clone()]] {
+            let (cu, cl) = tri_bounds(&c)?;
+            max_lo = max_lo.max(cl);
+            pq.push(RatTriState { u: cu, uid: uid_seq, tri: c });
+            uid_seq += 1;
+        }
+    }
+
+    let hi_cont = pq.iter().map(|x| x.u).max().unwrap_or(0);
+    let converged = hi_cont.saturating_sub(max_lo) <= TOL_UNITS;
+    let all_leaves: Vec<[RPt; 3]> = pq.into_iter().map(|x| x.tri).collect();
+    let mut pt_index: Map<RPt, usize> = Map::new();
+    for t in &all_leaves {
+        for p in t {
+            pt_index.insert(p.clone(), 0);
+        }
+    }
+    let mut vertices_json: Vec<V> = Vec::with_capacity(pt_index.len());
+    let mut worst_pt_rat: V = V::Null;
+    let mut worst_lo = 0u128;
+    let mut has_worst = false;
+    for (idx, (pt, slot)) in pt_index.iter_mut().enumerate() {
+        *slot = idx;
+        let info = vcache[pt];
+        let pt_j = json!([pt.0.as_dec_pair(), pt.1.as_dec_pair()]);
+        if !has_worst || info.lo > worst_lo {
+            worst_lo = info.lo;
+            worst_pt_rat = pt_j.clone();
+            has_worst = true;
+        }
+        vertices_json.push(json!({
+            "pt_rat": pt_j,
+            "lo": as_u64(info.lo)?,
+            "hi": as_u64(info.hi)?,
+            "witness_node": info.witness_node,
+            "witness_wh": as_u64(info.witness_wh)?,
+        }));
+    }
+    let mut sum_area2 = BigRat::zero();
+    let mut leaves_json: Vec<[usize; 3]> = Vec::with_capacity(all_leaves.len());
+    for t in &all_leaves {
+        let a2 = cross_rat(&t[0], &t[1], &t[2]);
+        if !a2.is_pos() {
+            return Err("CONTINUOUS_NON_CCW_LEAF".into());
+        }
+        sum_area2 = &sum_area2 + &a2;
+        leaves_json.push([pt_index[&t[0]], pt_index[&t[1]], pt_index[&t[2]]]);
+    }
+    if sum_area2 != *fc_area2_2x {
+        return Err("CONTINUOUS_AREA_MISMATCH_RAT".into());
+    }
+    let loops_json: Vec<Vec<[[String; 2]; 2]>> = loops_rat
+        .iter()
+        .map(|lp| lp.iter().map(|p| [p.0.as_dec_pair(), p.1.as_dec_pair()]).collect())
+        .collect();
+
+    Ok(json!({
+        "room": room.id,
+        "storey": room.storey,
+        "clearance_mm": clearance_mm,
+        "component": comp_idx,
+        "component_count": comp_count,
+        "coord_mode": "rational",
+        "scale": CERT_SCALE as u64,
+        "sub_scale": 1,
+        "outer_2x_mm": outer_2x,
+        "holes_2x_mm": holes_2x,
+        "fc_boundary_loops": loops_json,
+        "fc_area2_2x_rat": fc_area2_2x.as_dec_pair(),
+        "lo": as_u64(max_lo)?,
+        "hi": as_u64(hi_cont)?,
+        "lo_m": max_lo as f64 / CERT_SCALE as f64,
+        "hi_m": hi_cont as f64 / CERT_SCALE as f64,
+        "converged": converged,
+        "leaf_count": leaves_json.len(),
+        "worst_pt_rat": worst_pt_rat,
         "leaves": leaves_json,
         "vertices": vertices_json,
     }))

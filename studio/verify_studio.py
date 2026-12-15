@@ -45,7 +45,7 @@ const { exports: K } = await WebAssembly.instantiate(mod, {});
 const enc = new TextEncoder(), dec = new TextDecoder();
 function evaluate(doc) {
   const b = enc.encode(JSON.stringify(doc));
-  const p = K.input();
+  const p = K.input_buf(b.length);
   new Uint8Array(K.memory.buffer, p, b.length).set(b);
   const t0 = performance.now();
   const n = K.evaluate(b.length, 0);
@@ -55,6 +55,13 @@ function evaluate(doc) {
 }
 const compact = (o) => o.storeys ? { storeys: o.storeys.map((s) => ({ id: s.id, walls: s.walls, rooms: s.rooms, doors: s.doors })), building_hops: o.building_hops } : { walls: o.walls, rooms: o.rooms, doors: o.doors };
 const res = { imports: WebAssembly.Module.imports(mod).length, exports: WebAssembly.Module.exports(mod).map((e) => e.name), fixtures: {} };
+// Test dynamic alloc/dealloc + input_buf > 1 MiB (1.2 MiB padded JSON)
+const bigPtr = K.alloc(1300000);
+K.dealloc(bigPtr, 1300000);
+const bigDoc = structuredClone(fixtures.duplex);
+bigDoc._pad = "x".repeat(1200000);
+const [bigOut] = evaluate(bigDoc);
+res.large_input_ok = !bigOut.error && bigOut.homology.closed_complex.betti.join(",") === "1,0,0,0";
 for (const [key, doc] of Object.entries(fixtures)) {
   const d = structuredClone(doc); d.scene = true;
   if (d.schema === "building/1") { d.certificates = true; d.ifcx = true; }
@@ -69,6 +76,9 @@ for (const [key, doc] of Object.entries(fixtures)) {
       const key2 = (x) => `${x.lower}|${x.upper}|${x.area_mm2_rat.join("/")}`;
       r.slabs_exact = o.scene.slabs.every((sl, k) => JSON.stringify(sl.pieces.map(key2).sort()) === JSON.stringify(o.slabs_2lsb[k].interfaces.map(key2).sort()));
       r.has_cont = Boolean(o.certificates && o.certificates.building_egress && o.certificates.building_egress.continuous_claims && o.certificates.building_egress.continuous_claims.length > 0);
+      const d305 = structuredClone(doc); d305.certificates = true; d305.egress = { clearance_mm: 305 };
+      const [o305] = evaluate(d305);
+      r.has_cont_305 = Boolean(o305.certificates && o305.certificates.building_egress && o305.certificates.building_egress.continuous_claims && o305.certificates.building_egress.continuous_claims.length > 0);
       r.ifcx_ok = Boolean(o.ifcx && o.ifcx.schema === "ifcx/1" && o.ifcx.data.length > 0);
       if (key === "brooklyn_walkup") r.sep_pass = Boolean(o.separations && o.separations.pass);
     }
@@ -142,14 +152,15 @@ def main() -> None:
             print(out.stderr[-2000:])
             raise SystemExit("node harness failed")
         res = json.loads(out.stdout)
-        assert res["imports"] == 0 and {"memory", "input", "evaluate", "output"} <= set(res["exports"]), res
+        assert res["imports"] == 0 and {"memory", "input", "input_buf", "alloc", "dealloc", "evaluate", "output"} <= set(res["exports"]), res
+        assert res["large_input_ok"] is True, "dynamic >1 MiB WASM input test failed"
         for k, r in res["fixtures"].items():
             assert r["error"] is None, (k, r)
             assert r["beta"] == EXPECT_BETA[k], (k, r["beta"])
             if r["scene"] == "building":
                 exp_unreach = 1 if k == "brooklyn_walkup" else 0
                 assert set(r["egress"]) == {"0", "305"} and all(v[1] == exp_unreach for v in r["egress"].values()), (k, r)
-                assert r["slabs_exact"] is True and r["has_cont"] is True and r["ifcx_ok"] is True, (k, r)
+                assert r["slabs_exact"] is True and r["has_cont"] is True and r["has_cont_305"] is True and r["ifcx_ok"] is True, (k, r)
                 if k == "brooklyn_walkup":
                     assert r["sep_pass"] is True, (k, r)
             if r["scene"] != "boxes":
@@ -176,7 +187,7 @@ def main() -> None:
             p = {x["key"]: x for x in verdict["presets"]}
             print("OK 3: headless Edge self-test PASS: " + "; ".join(
                 f"{k} beta={x['beta']}"
-                + (f" cert={x['cert']['cont']}({x['cert']['leaves']}L)" if x.get("cert") else "")
+                + (f" cert={x['cert']['cont']}({x['cert']['leaves']}/{x['cert']['leaves305']}L,tamper={x['cert']['tamper']})" if x.get("cert") else "")
                 + (f" gate(closed exits)={x.get('exits_closed')}" if x.get("exits_closed") else "")
                 + (f" split={x['split']}" if x.get("split") else "") for k, x in p.items()))
         if args.shots:
