@@ -1,0 +1,8 @@
+@a = elements {"category":"room","field":"Name","value":"2A Living/Kitchen"}
+modify {"id":"@a.elements.0.id","name":"2F Living/Kitchen","params":{"Tenancy":"2F"}}
+@b = elements {"category":"room","field":"Name","value":"2A Bedroom 1"}
+modify {"id":"@b.elements.0.id","name":"2F Bedroom 1","params":{"Tenancy":"2F"}}
+@c = elements {"category":"room","field":"Name","value":"2A Bedroom 2"}
+modify {"id":"@c.elements.0.id","name":"2F Bedroom 2","params":{"Tenancy":"2F"}}
+@d = elements {"category":"room","field":"Name","value":"2A Bath"}
+modify {"id":"@d.elements.0.id","name":"2F Bath","params":{"Tenancy":"2F"}}

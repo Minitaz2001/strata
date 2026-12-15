@@ -1,0 +1,2 @@
+@d = elements {"category":"door","field":"Mark","value":"XL1_CAFE_E"}
+delete {"ids":["@d.elements.0.id"]}

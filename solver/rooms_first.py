@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = ROOT / "target" / "release" / ("strata-l0.exe" if sys.platform == "win32" else "strata-l0")
 JAMB_MM = 100
 LIGHT_MIN_MM = 1500  # least window wall a lit room needs on its light edge
+from walls import WALL_DEFAULTS, walls_of  # noqa: E402,F401  (S9 heuristic wall thickness)
+
 TAGS = ("occupancy", "tenancy", "load_factor", "load_factor_ft2", "corridor", "exit_enclosure", "exit_passageway",
         "exit_discharge_area", "occupiable", "scissor_group")
 
@@ -57,6 +59,9 @@ class Model:
         # S8: storeys. A multi-storey brief lists `storeys` [{id, z_mm, height_mm}] and gives each room a `storey` id;
         # rooms, links and exits stay flat (ids are unique across the building), so everything keyed by room id works
         # unchanged. One grid per storey; rooms sharing a `stack` key are held to the same rectangle on every storey.
+        w_ = walls_of(self.b)
+        # one interior wall's thickness: what a clear dimension or a door's span loses to the walls at its two ends
+        self.t_in = max(w_["demising"], w_["partition"]) if w_ else 0
         self.storeys = self.b.get("storeys") or [self.b.get("storey", {"id": "L1", "z_mm": 0, "height_mm": 3000})]
         sids = [st["id"] for st in self.storeys]
         self.storey_of = {r["id"]: sids.index(r.get("storey", sids[0])) for r in self.b["rooms"]}
@@ -160,8 +165,9 @@ class Model:
                 m.Add(a >= math.ceil(lo * 1e6 / qq)).OnlyEnforceIf(L)
                 m.Add(a <= math.floor(hi * 1e6 / qq)).OnlyEnforceIf(L)
             if "min_side_mm" in r:
-                L = self.lit(f"{rid} at least {r['min_side_mm']} mm wide", kind="min_side", room=rid)
-                s_ = self.u(r["min_side_mm"])
+                clear = " clear" if self.t_in else ""
+                L = self.lit(f"{rid} at least {r['min_side_mm']} mm{clear} wide", kind="min_side", room=rid)
+                s_ = self.u(r["min_side_mm"] + self.t_in)
                 m.Add(w >= s_).OnlyEnforceIf(L)
                 m.Add(h >= s_).OnlyEnforceIf(L)
             if not r.get("filler") and "fixed" not in r:
@@ -188,13 +194,13 @@ class Model:
                 for kk in ("x0", "x1", "y0", "y1"):
                     m.Add(self.R[a_]["v"][kk] == self.R[b_]["v"][kk]).OnlyEnforceIf(L)
         for lk in self.b.get("links", []):
-            need = (lk.get("door_mm") or lk.get("open_mm") or 900) + (2 * JAMB_MM if lk.get("door_mm") else 0)
+            need = (lk.get("door_mm") or lk.get("open_mm") or 900) + (2 * JAMB_MM + self.t_in if lk.get("door_mm") else 0)
             kind = f"a {lk['door_mm']} mm door" if lk.get("door_mm") else f"a {lk.get('open_mm', 900)} mm opening"
             L = self.lit(f"{lk['a']} next to {lk['b']} with {kind}", kind="link", link=[lk["a"], lk["b"]])
             self.link_sides[(lk["a"], lk["b"])] = self.adjacent(lk["a"], lk["b"], self.u(need), L)
         for ex in self.b.get("exits", []):
             L = self.lit(f"{ex['room']} has a {ex['door_mm']} mm exit door on the {ex['edge']}", kind="exit", room=ex["room"])
-            self.edge_contact(ex["room"], [ex["edge"]], self.u(ex["door_mm"] + 2 * JAMB_MM), L)
+            self.edge_contact(ex["room"], [ex["edge"]], self.u(ex["door_mm"] + 2 * JAMB_MM + self.t_in), L)
         # kernel-derived cuts: every corner of the room within max_mm of SOME exit, twice: straight line to the exit
         # room's rectangle (distance_cut) and along the link graph through the real shared walls (route_cut; off with
         # "route": false). Both lengths never exceed travel, so with the limit the kernel must meet each is a
@@ -599,21 +605,29 @@ def to_building(brief: dict, M: Model, s: cp_model.CpSolver, absorb: bool = Fals
                               "rooms": [lk["a"], lk["b"]], "clear_width_mm": w - 50})
             else:
                 virtual.append([lk["a"], lk["b"]])
-        for ex in brief.get("exits", []):
-            if ex["room"] not in mine:
-                continue
+        # exterior exits: several on one room's edge are spread at (i + 1) / (n + 1) along it; ids stay unique
+        mine_exits = [ex for ex in brief.get("exits", []) if ex["room"] in mine]
+        on_edge: dict = {}
+        for ex in mine_exits:
+            on_edge.setdefault((ex["room"], ex["edge"]), []).append(ex)
+        per_room: dict = {}
+        for ex in mine_exits:
             r = mine[ex["room"]]
             w = ex["door_mm"]
+            grp = on_edge[(ex["room"], ex["edge"])]
+            i, n = grp.index(ex), len(grp)
             if ex["edge"] in ("front", "rear"):
                 y = r[1] if ex["edge"] == "front" else r[3]
-                mid = (r[0] + r[2]) // 2
+                mid = r[0] + (r[2] - r[0]) * (i + 1) // (n + 1)
                 a, b = (mid - w // 2, y), (mid - w // 2 + w, y)
             else:
                 x = r[0] if ex["edge"] == "west" else r[2]
-                mid = (r[1] + r[3]) // 2
+                mid = r[1] + (r[3] - r[1]) * (i + 1) // (n + 1)
                 a, b = (x, mid - w // 2), (x, mid - w // 2 + w)
             pts |= {a, b}
-            doors.append({"id": f"X_{ex['room']}", "a": a, "b": b, "height": 2100, "rooms": [ex["room"], "OUT"],
+            k = per_room[ex["room"]] = per_room.get(ex["room"], 0) + 1
+            did = f"X_{ex['room']}" if k == 1 else f"X_{ex['room']}_{k}"
+            doors.append({"id": did, "a": a, "b": b, "height": 2100, "rooms": [ex["room"], "OUT"],
                           "exit": {"kind": "public_way"}, "clear_width_mm": w - 50})
         for p_ in pts:
             verts[vid(p_)] = list(p_)
@@ -714,6 +728,39 @@ def run_kernel(doc: dict, path: Path) -> dict:
     return json.loads(r.stdout)
 
 
+def probe(brief: dict, seconds: float, drop_kinds: frozenset = frozenset()) -> str:
+    """Feasible at all? The brief's requirements assumed except those of `drop_kinds`; first solution wins."""
+    M = Model(brief)
+    M.m.AddAssumptions([v for (_, v), mt in zip(M.req, M.meta) if mt.get("kind") not in drop_kinds])
+    s = solver(seconds)
+    s.parameters.stop_after_first_solution = True
+    return s.StatusName(s.Solve(M.m))
+
+
+def with_fillers(brief: dict, sid, n: int) -> dict:
+    """The brief with `n` more filler rectangles on storey `sid` (None: a single-storey brief without storey keys).
+
+    Fillers are not requirements but CAPACITY: the leftover pieces the plan may cut. Too few makes a storey infeasible
+    in a way no conflict can name (round 2, run3: 2 fillers infeasible, 4 feasible), so the loop grows them itself."""
+    import copy
+
+    b = copy.deepcopy(brief)
+    ids = {r["id"] for r in b["rooms"]}
+    k = 0
+    for _ in range(n):
+        while True:
+            k += 1
+            rid = f"{sid or 'L'}_XA{k}"
+            if rid not in ids:
+                break
+        ids.add(rid)
+        room = {"id": rid, "filler": True}
+        if sid is not None:
+            room["storey"] = sid
+        b["rooms"].append(room)
+    return b
+
+
 def storey_brief(brief: dict, sid: str) -> dict:
     """The part of a multi-storey brief on one storey (stacks dropped: a stack partner is not on this storey)."""
     import copy
@@ -747,21 +794,36 @@ def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, c
         # storey; extract it there (a fraction of the model). Only when every storey solves alone is the conflict
         # across storeys (stacks), and the whole building is minimised.
         target = brief
+        sid = M.storeys[0]["id"] if brief.get("storeys") else None
         if len(M.storeys) > 1:
             for stm in M.storeys:
                 sub = storey_brief(brief, stm["id"])
                 Ms = Model(sub)
                 ss, sst = Ms.solve(min(seconds, 30))
                 if sst == cp_model.INFEASIBLE:
-                    target = sub
+                    target, sid = sub, stm["id"]
                     res["conflict_storey"] = stm["id"]
                     break
+        # S9: capacity before requirements. If more leftover pieces make the storey feasible, the conflict was the
+        # model's capacity, which no requirement names: say so and let the loop add them.
+        have = sum(1 for r in target["rooms"] if r.get("filler") and (sid is None or r.get("storey", sid) == sid))
+        if have < 12:
+            more = max(2, have)
+            if probe(with_fillers(target, sid, more), min(seconds, 30)) in ("FEASIBLE", "OPTIMAL"):
+                res["capacity"] = {"storey": sid, "add_fillers": more, "had": have}
+                res["conflict_s"] = round(time.time() - t2, 2)
+                return res
         res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(target, seconds, with_meta=True, info=info,
                                                                                        rank=rank, budget_s=mus_budget_s)]
-        res["conflict_s"] = round(time.time() - t2, 2)
         res["conflict_minimal"] = info["minimal"]
         res["conflict_trials"] = info["trials"]
         res["conflict_unproved"] = info["unproved"]
+        if not info["minimal"]:
+            # an unproved conflict on a big storey names everything; ask the cheaper question instead: which ONE
+            # category, dropped alone, makes the storey feasible (round 2: the probe the architect wrote by hand)
+            kinds = sorted({c.get("kind") for c in res["conflict"]} - {None, "fill", "cut", "pin", "exit", "stack"})
+            res["category_probe"] = [k for k in kinds if probe(target, min(seconds, 20), frozenset({k})) in ("FEASIBLE", "OPTIMAL")]
+        res["conflict_s"] = round(time.time() - t2, 2)
     elif st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         doc, rect = to_building(brief, M, s, absorb=True)
         doc["certificates"] = certificates

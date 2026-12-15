@@ -1,0 +1,196 @@
+# bimcraft-core
+
+The model, the commands, and everything that draws or exports it: plans, the 3D scene, sheets, schedules, IFC. It has no UI
+toolkit (a rule in the root `CLAUDE.md`), so a front end is a thin shell over [`Session`](src/engine.rs). The map of the modules
+is in the root `CLAUDE.md`; the write-ups by area are in `docs/areas/`, which this file points at by task.
+
+## Where a change goes
+
+- **A feature is a command** (a new one, or a parameter of one): an id after Revit's tool name, a Revit-style shortcut, a params doc
+  written for agents, a JSON `run`, in `commands.rs` (`ALL`). Its test drives it through `Session::execute`, as the CLI, scripts
+  and MCP do. A command that makes an element returns what it made; one that changes the project goes through `Session::model_mut`.
+- **A rule on the model** is a check in `Model::check` (`model.rs`), with an error that says what to fix. The engine rolls back
+  when it fails, so a command never needs its own undo. Several commands that are one action go in `Session::transaction`: all or
+  nothing, and one undo step (`script_atomic` is a script in one; `script_dry_run` runs one and takes it back, and says what it
+  would have made, changed and removed).
+- **A new kind of element** is a variant of `Element` and its arms in the places that match on it (`category`, `params`,
+  `level_of`, `element_json`, copy and delete, IFC, import, the schedules' `OWN` table): the compiler lists them.
+- **A section's or an elevation's type** is in `headings.rs` (marks, heading, numbering and lettering); `render.rs` draws it,
+  `commands.rs` edits it through `section_type`/`elevation_type`, and `model.rs` stores its map and checks it.
+- **Scripts can reference results**: `@name = command {params}` names a line; later whole-string values `@name`, `$last`,
+  `$-2` use an earlier result's `id`, or a path such as `@walls.ids.0` reads a field. `engine::script_line` reads the same
+  syntax for execution and control-port preflight. Expand parameters before calling `execute`, keeping validation,
+  plugin permissions and read-only checks there. `tests/script_references.rs` covers public session and bridge flows.
+  Expansion charges 128 bytes per value plus UTF-8 string/key bytes against 16 MiB per line before cloning, and limits
+  depth to 128, including external replies. Keep reference diagnostics bounded; never print an entire earlier reply.
+- **References hold GUIDs**, never ids (`ids.rs`, the root rules); library entries are named in memory and held by GUID in a file. The detail is in *Ids and GUIDs* below.
+- **A change to what a file holds** that an older version would misread (not just a field it can do without) bumps `FORMAT` and
+  adds its step to `Model::migrate`. `Model::read` leaves out what this version doesn't know (`lenient.rs` walks a file as the
+  types would read it); a new element category goes in `lenient::element` too (a test names any missing).
+- **A session may only read** (`Session::read_only`: the agents a window lets only read, `mcp --read-only`). `execute` refuses there what
+  replaces the project (`REPLACES`), undo and redo, and a command given the project's own file as `path` or `save`; whatever else
+  changed the project, its history or the phase and option it makes things in is taken back and refused. So a new command needs
+  nothing for it, but one that writes a file takes its path as `path` or `save` (`read_only_tests.rs` sweeps every command).
+
+## Ids and GUIDs
+
+As Revit's ElementId and UniqueId. The id, six digits from `FIRST_ID` (100000) up, is what people, agents and schedules use, and
+may be given anew when an element comes in from another file (`insert`, `Elements::insert_as`); the GUID is made once and never
+changes. A copy is a new element: a new id and a new GUID. IFC writes the GUID as the GlobalId and reads it back.
+
+- **Elements.** Anything that points at an element holds its `Guid`, never its `Id`: a new element kind lists its references in
+  `visit_refs!` (`Element::refs_mut`), and new code finds elements by either (`Key`, `Model::same`, `Model::guid`). A command
+  takes an element by id or GUID: `Guid` reads a number as the id it names, `Model::resolve` swaps it for the GUID after the
+  command, and `Model::check` refuses one left over.
+- **The library** (`library.rs`): each type, material, picture, family, parameter, view filter and template, phase, phase
+  filter, option set and option is an `Entry` of `Model::library`, its id counting down from `LAST_ID` (999999) in the same id
+  space. Code names entries as it always has; a file holds their GUIDs (`Model::to_json`, `names_from_file`). A new name
+  reference goes in `Element::lib_refs_mut` or `Model::lib_refs_mut`; a new kind of entry in `Kind` and `library_names` (and
+  `copy_definition` for Insert from File); a new rename calls `Library::renamed`. `Model::sync_library` (after every command)
+  gives new entries theirs. A family's types and parameters are entries (`family: name`), so a component's type and instance
+  values are GUIDs in a file; inside a family, its parts name its parameters as its formulas do.
+- **Parts** hold their own `id` and `guid` (`Layer`, `Form`, `Symbol`; the `HasPart` trait, listed in `Library::parts` by
+  `parts_now`). An edit that gives a list again keeps them by place (`keep_parts`); the sync gives new ones (and a copy, which
+  holds another's, its own; the one that held it before keeps it). A new kind of part implements `HasPart` and goes in
+  `parts_now`, `sync_parts` and `forget_parts`.
+
+## Read by task
+
+| Task | Read |
+|---|---|
+| Levels, walls, floors, roofs, ceilings, shafts, stairs | [levels, walls and roofs](../../docs/areas/levels-walls-roofs.md) |
+| Building codes, their rules and checks (fast and spatial) | [building codes](../../docs/areas/building-codes.md) |
+| Plans, sections, 3D, visibility and graphics, templates, scale and detail | [views and graphics](../../docs/areas/views-and-graphics.md), [performance](../../docs/performance.md) |
+| Schedules and project parameters | [schedules](../../docs/areas/schedules.md), [parameters](../../docs/areas/parameters.md) |
+| Phases and design options | [phasing](../../docs/areas/phasing.md) |
+| Masses and what they make | [masses](../../docs/areas/massing.md) |
+| Families, forms, materials, textures, paint, favorites | [families](../../docs/areas/families.md) |
+| Beams, columns, footings, pipes, conduits, fixtures | [structure and MEP](../../docs/areas/structure-and-mep.md), [disciplines](../../docs/disciplines.md) |
+| Concrete, formwork and steel of a member, bar marks, the steel list, the cut plan, material takeoffs | [quantities](../../docs/areas/quantities.md) |
+| A reinforced member's detail drawing (beam, column, footing, floor): sets of bars, tags, sections | [rebar detail](../../docs/areas/rebar-detail.md) |
+| IFC export or import | [looking at the result](../../docs/areas/looking-at-results.md): the IfcOpenShell checks; [grid exchange](../../docs/areas/ifc-exchange.md) |
+| Coordinates: base and survey points, locations, shared coordinates | [coordinates](../../docs/areas/coordinates.md) |
+| OpenStreetMap buildings, their shells, fetching buildings | [OSM import](../../docs/areas/osm-import.md), [geofetch](../../docs/areas/geofetch.md), [masses](../../docs/areas/massing.md#building-shell) |
+| Autosave and recovery | [autosave](../../docs/autosave.md) |
+
+## Testing
+
+- Filter while you work: `cargo test -p bimcraft-core <part of a name>`. A module's own tests carry its path, so `schedule::`,
+  `view3d::`, `phasing::`, `graphics::`, `render::`, `library::`, `walls::` and `snap::` each run one area; the engine tests in
+  `tests.rs`, `mep_tests.rs` and `structure_tests.rs` are named for what they check (`cargo test -p bimcraft-core tags`). They drive the engine through commands, as a front end drives it.
+- The quick tier is every test but one: `cargo test --workspace -- --skip hostile_params_never_panic_or_break_the_model`. The core's
+  share runs in about 25 seconds, the whole workspace's in a couple of minutes once built.
+- That one, `hostile_params_never_panic_or_break_the_model` (`tests.rs`), sweeps every command with every hostile input and takes about a
+  minute on twelve cores; its cost grows with the commands and the payloads. Run it before you finish (`cargo test --workspace`); CI
+  runs it on Linux only, with the two random-edit oracles of the 3D scene (`view3d::update::tests::random_edits_*`): they check the
+  model's logic, and were two thirds of the core's test time on Windows. A new command gets payloads with its real keys and a
+  target in the sweep's base project (the detailing commands' are `detail_tests::sweep_payloads`, which also makes the base's
+  detail lines, regions, group and Linework).
+- Drawings and IFC are tested through their output (pixels of the PNG, entity references in the STEP file), not through the
+  structures that make them.
+
+## Working in the big files
+
+`commands.rs`, `model.rs`, `import.rs` and the two `tests.rs` files are thousands of lines: find what you need with a search
+(`edit("name"`, `fn name`), read the part, and anchor a scripted edit on text that is unique in the file: a doc comment is often
+repeated. A new area's tests go in their own file or module, not on the end of `tests.rs`.
+
+## The spatial core
+
+The core caches what it works out from the model and keeps the whole computation as the oracle of each cache
+([the plan](../../docs/spatial-core-plan.md), [performance](../../docs/performance.md)). Its modules:
+
+- `derived.rs`: what elements point at, both ways, the walls by plan tile and height, components and runs by height band, the
+  kinds a project has few of, components by level and plan tile, and each level's room plan, each schedule's table, each
+  dimension's snap anchors and each level's tags of no view kept for the elements' state (a command's copy makes them
+  again). The lookup is brought up to date by what changed (`Model::lookup`).
+- `walls/index.rs`: the walls and runs by plan tile and height, kept with the model (`Model::wall_index`) and brought up to
+  date from the one before by what a command changed (`Index::updated`); in tests held to the index made of every element.
+- `rooms.rs`: rooms' boundaries, each level's found once for the model, its plan kept with `derived`. `shared.rs`: copy-on-write
+  geometry definitions and allocation identities.
+- `ids/revisions.rs`: runtime revision columns. `bounds.rs`: byte-budgeted conservative primitive bounds. `family/bounds.rs`:
+  conservative form envelopes without triangulation.
+- `view3d/update.rs`: a scene brought up to date by what an edit changed. `view3d/fragments.rs`: bounded primitive fragment reuse. `view3d/screen.rs`: what is near a pixel, for snapping in 3D (the Measure tool, a 3D dimension): a hierarchy over the scene's triangles, walked nearest first ([performance](../../docs/performance.md#the-measure-tool-on-a-big-3d-view-and-a-sections-pan-and-zoom-on-the-card-2026-12-06)).
+- `oracle_tests.rs`: random edits checked against the full computation: of walls and what is in them (`edit`), of 2D (`edit_2d`) and
+  of the other kinds (`edit_more`: 3D dimensions and cameras, shapes, roofs, schedules, bars, symbols).
+  `crosscheck.rs`: a project described for Revit, and Revit's numbers compared with ours ([schedules](../../docs/areas/schedules.md)).
+
+A new element kind or field reaches it in three places: its rules in `Model::check_element` (or the project rules round it), its
+references in `visit_refs!` (the lookup follows them both ways), and anything a cache reads that the element's own change doesn't
+say (a type, a level, a neighbour) as a dependency of that cache. A new part of an element (`HasPart`) goes in `library.rs`'s
+`element_parts` too, so a command's library is synced by what it changed. An imported shape (`imported.rs`) is drawn only while
+its key holds, which reads the element's type, what it points at and the doors and windows in it: a cache of 3D geometry
+rebuilds an element when any of those changes, as it does for its layers and voids.
+A new kind is also edited at random by one of the oracles, or named in `oracle_tests.rs`'s `NOT_EDITED_AT_RANDOM`:
+`every_kind_of_element_is_edited_at_random_or_named_as_not` fails until one or the other is done.
+
+**Nothing in a command's path looks at every element.** An edit of one element of a million costs milliseconds only while
+the work after it follows what changed; one loop over `m.elements` in a command, a check or a helper they call makes every
+edit as slow as the project is big (a footing's glue, the circuits' check and a move's run index each did, and each cost
+an edit of 360,000 elements 20 to 90 ms). Ask the lookup instead (`Model::lookup`): what points at an element
+(`referrers`), the walls near a point (`walls_near_at`), the kinds a project has few of (`rare`, and add a kind to
+`derived::RARE` when it is one), components by level and tile (`components_near`), runs near a point
+(`walls::RunsNear`); keep the loop over every element as the test's twin. `examples/performance.rs` times the edits on the
+tower: compare two sizes, as below.
+
+## Shared geometry definitions
+
+`Model::types`, `materials` and `families` use `shared::Shared`: ordinary reads and mutable map/type access work through
+`Deref`/`DerefMut`; assigning a newly constructed plain value uses `.into()`. Cloning a model shares these definitions.
+A retained allocation identity detaches on mutable access, so a derived geometry key can detect library-only edits,
+including edits made directly to a mutable model. `Shared` serializes transparently; it introduces no file-format field.
+`Shared::identity()` supplies a weak token that retains no definition data; it also detaches when a unique strong
+owner is mutated. `SectionWork` checks elements, these weak identities and language before reuse, without holding
+an `Arc<Model>` or whole old library maps. Cached level/model extents also check CAD bulk and point-cloud bounds
+using names and numeric metadata, retaining none of their entities/points. Authoritative model snapshots still
+share definition ownership.
+
+The cache regression target is `crates/core/tests/spatial_cache.rs`. It covers direct type/family edits, shared snapshot
+isolation, undo/redo branches and serialization compatibility. Persistent geometry fragments and their byte-budgeted
+eviction remain separate work; a correct reusable-work key alone does not complete spatial-plan piece 6.
+
+## Runtime revisions and conservative bounds
+
+`Elements::revision_snapshot` retains only copy-on-write stamp columns, with no old elements or model ownership.
+Compare snapshots across skipped edits, undo and branches with `changed_since`; mutable access conservatively
+revises an element, while mutable iterators revise only yielded items. These stamps never enter serialized files
+or semantic equality. `tests/revision_metadata.rs` covers the contract. Deletion's indexed production path is
+compared with its retained full-scan implementation in unit tests; avoid mutable sweeps for read-only filtering.
+
+`bounds::BoundsCache` offers lazy column/footing, straight-run and supported component bounds under a configurable
+byte budget (16 MiB by default), including conservative tree-root/node charges. It checks the requested element,
+its levels and used type dimensions without holding a model snapshot or old library data. Components also check
+a weak family-map identity and their own adaptive frames; narrowing this to individual family definitions is pending.
+An adaptive family has no envelope (`Family::conservative_bounds` is unknown): a component of one is boxed by what
+its points make it build. `Family::conservative_bounds`
+handles swept profiles and imported meshes without triangulation. Voids and revolved forms currently return unknown.
+`Unknown` means a query must retain the object; only `Empty` means the id is absent. These conservative boxes must
+not replace exact framing extrema. Hosted geometry, spatial discovery and renderer integration remain further work.
+Tests compare bounds with fresh solid/family vertices, including mirrored and rotated instance placement.
+
+`render::SectionCache` is an optional, bounded first fragment cache (128 MiB by default, which the tower's 1.56 GB of
+fragments overflows until it thrashes; nothing uses it yet, for the reasons in `docs/spatial-core-review.md`). It retains isolated
+column/footing and run geometry with exact framing extrema, and shares geometry with completed `SectionWork`.
+Run appearance is applied from the current snapshot, including material ordinals used for texture ids. Eviction
+releases cache ownership while an active work object remains valid. `stats()` distinguishes primitive hits/builds,
+uncached preparation, and all elements visited; assembly still scans the model, and unsupported categories still
+use the full path. Desktop adoption and the complete spatial dependency contract are pending. The output target
+is `tests/primitive_fragments.rs`, with fresh pixels, picking, faces, coverage and overlays as the oracle.
+
+`SectionWork::new_deferred[_cancellable]` is a separate opt-in core path: supported components begin with form
+envelopes, and fitting/datum queries resolve only extrema that can affect an exact endpoint. Unsupported families
+keep full preparation. `new` remains the full oracle. `preparation_stats()` counts deferred/resolved extrema,
+independently of visible mesh generation. `tests/component_preparation.rs` compares exact framing, datum ends,
+pixels, picking, face names and coverage, including tower views. Lazy fitting, datum and extent queries are cancellable
+(`section_fit_cancellable`, `SectionOverlay::new_cancellable`): cancelled, a component's extrema are whole or unresolved
+and the model's extent stays unset, so the same work goes on to the exact answer; the tests sweep the checkpoints. The
+section worker uses this path. Round runs are deferred the same way (`deferred_runs`): a box now, the tube only when the
+picture shows it or the line's plane crosses its box, which takes most of what the work holds (`docs/spatial-core-review.md`). The cells lie beside `placed` by place, since framing asks of every element and a
+hash per element cost more than deferring saved.
+
+A model that has not built its lookup answers `Model::levels` and similar by scanning every element, which would make
+preparation quadratic (116 s against 2 s at 100 storeys), so every way of making a `SectionWork` builds it first. Other full
+passes, such as `view3d::solids` for the 3D scene, don't yet: measure those through a `Session`.
+
+When measuring preparation or a drawing, compare the cost per element at two sizes of the tower, not totals: the shafts per slab
+and walls per tile were found that way, and neither showed in a total at 10 storeys.

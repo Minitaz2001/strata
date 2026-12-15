@@ -39,7 +39,8 @@ from shapely.ops import polygonize, unary_union
 GEOM = ifcopenshell.geom.settings()
 GEOM.set(GEOM.USE_WORLD_COORDS, True)
 
-ROLE_KEYS = {"strata_role", "strataegressrole", "egressrole", "egress_role", "strata_egress_role"}
+ROLE_KEYS = {"strata_role", "stratarole", "strataegressrole", "egressrole", "egress_role", "strata_egress_role"}
+OCCUPIABLE_KEYS = {"occupiable", "strataoccupiable", "strata_occupiable"}
 TENANCY_KEYS = {"tenancy", "tenant", "unit", "dwellingunit", "dwelling_unit"}
 
 
@@ -64,7 +65,7 @@ def role_of(space, psets: dict, notes: list[str], rid: str) -> str | None:
     lname = " ".join(x for x in [space.Name, space.LongName, space.ObjectType] if x).lower()
     for pat, role in ((r"passage", "exit_passageway"), (r"stair", "exit_enclosure"), (r"corr|hall", "corridor")):
         if re.search(pat, lname):
-            notes.append(f"ROLE_FROM_NAME {rid} {role} (name {lname!r}); set a StrataRole property to assert it")
+            notes.append(f"ROLE_FROM_NAME {rid} {role} (name {lname!r}); set an EgressRole property to assert it")
             return role
     return None
 
@@ -186,6 +187,7 @@ def convert(path: str, args) -> tuple[dict, dict]:
     out_storeys = []
     idmap = {"rooms": {}, "doors": {}, "storeys": {}, "walls": {}}
     enclosure_faces: list[tuple[int, str, Polygon]] = []
+    enc_storey: dict[str, str] = {}
     for si, st in enumerate(storeys):
         elems = ue.get_decomposition(st)
         walls = [e for e in elems if e.is_a("IfcWall") or e.is_a("IfcCurtainWall")]
@@ -287,6 +289,7 @@ def convert(path: str, args) -> tuple[dict, dict]:
                 if role == "exit_enclosure":
                     room["exit_enclosure"] = True
                     enclosure_faces.append((si, rid, fc))
+                    enc_storey[rid] = st.GlobalId
                 elif role == "exit_passageway":
                     room["exit_passageway"] = True
                 elif role == "exit_discharge_area":
@@ -296,8 +299,12 @@ def convert(path: str, args) -> tuple[dict, dict]:
                 ten = prop(ps, TENANCY_KEYS)
                 if ten is not None and role not in ("exit_enclosure", "exit_passageway", "corridor"):
                     room["tenancy"] = str(ten)[:64]
-                if re.search(r"closet|shaft|mech|elec|riser|storage", lname):
+                occ_prop = prop(ps, OCCUPIABLE_KEYS)
+                if occ_prop is not None:
+                    room["occupiable"] = str(occ_prop).strip().lower() in ("true", "1", "yes", "y")
+                elif re.search(r"closet|shaft|mech|elec|riser|storage", lname):
                     room["occupiable"] = False
+                    notes.append(f"OCCUPIABLE_FROM_NAME {rid} false (name {lname!r}); set an Occupiable property to assert it")
                 idmap["rooms"][rid] = best.GlobalId
             else:
                 room["occupiable"] = False
@@ -353,6 +360,41 @@ def convert(path: str, args) -> tuple[dict, dict]:
             if sb == sa + 1 and fa.intersection(fb).area > 0.5 * min(fa.area, fb.area):
                 pa, pb = fa.representative_point(), fb.representative_point()
                 stairs.append({"id": slug(f"ST_{ra}_{rb}", used_ids), "rooms": [ra, rb], "entries": [[int(round(pa.x)), int(round(pa.y))], [int(round(pb.x)), int(round(pb.y))]]})
+    # the authored stair width: an IfcStair contained in the lower storey whose footprint centre lies in the enclosure face
+    # gives the flight's clear_width_mm (a Width / ClearWidth property, else BIMCraft's BIMCraft_Stair.Definition width);
+    # nothing is assumed when no stair is found, and the kernel then leaves upper-storey capacity undecided
+    flights = []
+    for s_ in f.by_type("IfcStair"):
+        cont = ue.get_container(s_)
+        pts = mesh_points(s_)
+        if pts is None:  # an aggregate (BIMCraft, Revit): its geometry is on its flights and landings
+            parts = [mesh_points(x) for r in (s_.IsDecomposedBy or []) for x in r.RelatedObjects]
+            parts = [x for x in parts if x is not None]
+            pts = np.vstack(parts) if parts else None
+        if cont is None or pts is None:
+            continue
+        ps_ = ue.get_psets(s_)
+        w_ = None
+        d_ = ps_.get("BIMCraft_Stair", {}).get("Definition")
+        if d_:
+            try:
+                w_ = float(json.loads(d_).get("width"))  # BIMCraft's own definition, in mm
+            except (ValueError, TypeError, AttributeError):
+                w_ = None
+        for pset in ps_.values():
+            for key, v in pset.items():
+                if re.fullmatch(r"(?i)(clear[ _]?)?width", key) and isinstance(v, (int, float)) and v > 0:
+                    w_ = float(v) * mm  # a property, in the project's length unit
+        if w_:
+            flights.append((cont.GlobalId, Point(float(pts[:, 0].mean()), float(pts[:, 1].mean())), int(round(w_))))
+    for stp in stairs:
+        ra = stp["rooms"][0]
+        fc = next((fc for (_, r_, fc) in enclosure_faces if r_ == ra), None)
+        ws = [w for (cg, c, w) in flights if fc is not None and cg == enc_storey.get(ra) and fc.contains(c)]
+        if ws:
+            stp["clear_width_mm"] = min(ws)
+    if any("clear_width_mm" in s_ for s_ in stairs):
+        notes.append("STAIR_WIDTH clear_width_mm read from the IfcStair standing in each enclosure (taken as its clear width; handrail projections not deducted)")
     if enclosure_faces:
         notes.append("STAIRS_INFERRED exit enclosures (spaces named *stair*) on consecutive storeys are joined by a stair with a default 7/11 flight length; give nosing_length_m to tighten")
     doc = {"schema": "building/1", "vertices": verts, "storeys": out_storeys}

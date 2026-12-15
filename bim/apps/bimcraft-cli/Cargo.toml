@@ -1,0 +1,27 @@
+[package]
+name = "bimcraft-cli"
+description = "BIMCraft from the command line: scripts, conversion, and an MCP server for agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+cap = { workspace = true }
+sysinfo = { workspace = true }
+bimcraft-core = { workspace = true }
+bimcraft-plugin = { workspace = true }
+# PyAddins: the user's Python scripts, which the MCP server writes and runs for agents.
+bimcraft-pyaddins = { workspace = true }
+serde_json = { workspace = true }
+# Strata: the in-process kernel check (`strata_check`) and the gate on central commits (STRATA_GATE).
+strata-bim = { path = "../../crates/strata-bim" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

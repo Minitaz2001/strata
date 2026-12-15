@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -96,7 +97,10 @@ def topics_from(out: dict, ids: dict, gate: dict | None, doc: dict) -> list[dict
             t.append({"type": "Issue", "title": f"{sid}: {r} has no exit route", "desc": "No path to any exit in the egress model.", "rooms": [r], "doors": []})
     for w in ibc.get("warnings", []):
         toks = w.replace("[", " ").replace("]", " ").replace(",", " ").split()
-        t.append({"type": "Info", "title": w.split(" ")[0], "desc": w,
+        head = w.split(" ")[0]
+        # a code (CLEAR_WIDTH_UNKNOWN ...) titles the topic; a warning that opens with a number or a word gets its first words
+        title = head if re.fullmatch(r"[A-Z][A-Z0-9_]+", head) else " ".join(w.split()[:10])
+        t.append({"type": "Info", "title": title, "desc": w,
                   "rooms": [x for x in toks if x in rooms], "doors": [x for x in toks if x in doors]})
     for dg in out.get("diagnostics", []):
         t.append({"type": "Issue", "title": f"{dg.get('code')}: {dg.get('door', '')}", "desc": f"{dg.get('message', '')} (at {dg.get('at')}, storey {dg.get('storey')}); this element was skipped, the rest was checked",

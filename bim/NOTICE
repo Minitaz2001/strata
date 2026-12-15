@@ -1,0 +1,397 @@
+BIMCraft's Revit file reader (bimcraft-rvt)
+Copyright (c) 2026 IPedrax and the BIMCraft contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+==============================================================================
+Code ported from rvt-rs
+==============================================================================
+
+Parts of this crate are ported from rvt-rs, an open reader for Autodesk Revit
+files, https://github.com/DrunkOnJava/rvt-rs, which carries this notice:
+
+    rvt-rs: open reader for Autodesk Revit files
+    Copyright 2026 Griffin Long
+
+    Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The version ported from is commit b6086d41b9758fd9b92f42f0a47b8345b9c58056
+(after the v0.6.1 tag). What was taken, and from which file, is listed module by
+module in docs/rvt-provenance.md. Every source file that holds ported code names
+its rvt-rs source file and that commit in a header, and states that it was
+changed: the code was rewritten for BIMCraft (no panics, explicit size limits,
+no dependencies beyond cfb, flate2 and memchr, a different structure), and the
+format findings it applies were checked again on sample files.
+
+This notice carries only what Apache License 2.0 section 4(d) asks of a
+derivative work: rvt-rs's attribution notices. Its statements about the legal
+basis of reverse engineering are its own and are not repeated here; see
+docs/rvt-provenance.md for how this project states the risk.
+
+==============================================================================
+Trademarks
+==============================================================================
+
+"Autodesk" and "Revit" are registered trademarks of Autodesk, Inc. This project
+is not affiliated with, endorsed by, or sponsored by Autodesk. The names appear
+only to identify the file format this reader parses.
+
+This crate contains no Autodesk source code, object code, SDK components or
+header files, and no content taken from inside an Autodesk file (families,
+templates, icons, help text). It reads a file the user gives it and never
+bundles or extracts assets for the project.
+
+==============================================================================
+Third-party dependencies
+==============================================================================
+
+  cfb      MIT              reads the Compound File (OLE) container
+  flate2   MIT OR Apache-2.0  inflates Revit's gzip streams
+  memchr   Unlicense OR MIT   byte search
+
+cfb 0.17 brings fnv, uuid and web-time (Apache-2.0 OR MIT).
+
+See each dependency's own licence for its terms.
+
+Deleting a PyAddin script moves the file to the system's Trash through the trash
+crate (MIT). With it come jiff, jiff-core and jiff-static (Unlicense OR MIT) and
+urlencoding (MIT) on Linux; windows and windows-core (MIT OR Apache-2.0) and
+scopeguard (MIT OR Apache-2.0) on Windows; objc2 and objc2-foundation (MIT) and
+percent-encoding (MIT OR Apache-2.0) on macOS. log, once_cell and libc (MIT OR
+Apache-2.0) are shared with the rest of the build.
+
+The egui desktop renders its embedded SVG icons with resvg and usvg (MIT OR Apache-2.0).
+
+Plugins run in wasmi, a WebAssembly interpreter in Rust (MIT OR Apache-2.0);
+its own dependencies are wasmi_core, wasmi_ir and wasmi_collections (MIT OR
+Apache-2.0), wasmparser (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT),
+hashbrown (MIT OR Apache-2.0), foldhash (Zlib), spin (MIT), string-interner
+(MIT OR Apache-2.0), leb128fmt (MIT OR Apache-2.0), bumpalo (MIT OR Apache-2.0)
+and libm (MIT). The guest SDK (crates/plugin-sdk) has no runtime of its own.
+
+The update archive is read by zip 9.9 (MIT), which brings flate2, crc32fast,
+indexmap, typed-path, zeroize and zeroize_derive (MIT OR Apache-2.0),
+constant_time_eq (CC0-1.0 OR MIT-0 OR Apache-2.0), memchr (Unlicense OR MIT),
+getrandom (MIT OR Apache-2.0) and libc (MIT OR Apache-2.0).
+
+==============================================================================
+DWG drawings: acadrust and ACadSharp
+==============================================================================
+
+The desktop app and the command line, built with their default `dwg` feature,
+read and write DWG drawings through BIMCraft's bridge (crates/dwg, MIT OR Apache-2.0),
+which uses the acadrust crate, version 0.6.9, unmodified, as a separate
+library:
+
+  acadrust  MPL-2.0  reads and writes DWG files
+    by Hakan AK (its authors, as its manifest names them)
+    https://github.com/hakanaktt/acadrust
+    https://crates.io/crates/acadrust/0.6.9
+
+The Mozilla Public License 2.0 applies to acadrust's own files only. Their
+source, unchanged, is at the addresses above; the licence's text is at
+https://mozilla.org/MPL/2.0/. A build without the `dwg` feature
+(`--no-default-features`) holds none of it.
+
+acadrust's own dependencies are permissive: MIT OR Apache-2.0 for anyhow,
+bitflags, encoding_rs, flate2, indexmap, itoa, memchr, memmap2, once_cell,
+thiserror, web-time, whichever and whichever-macros; MIT for nom and oem_cp;
+Zlib for foldhash; Unlicense OR MIT for byteorder; Apache-2.0 OR BSL-1.0 for
+ryu.
+
+acadrust's DWG reader holds code ported from ACadSharp, which carries this
+notice:
+
+    Copyright (c) 2021 Albert Domenech
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+acadrust reads its text encodings through the encoding_rs crate ((Apache-2.0 OR MIT) AND BSD-3-Clause, by Henri Sivonen), whose
+data tables from the WHATWG Encoding Standard carry the BSD 3-Clause licence:
+    Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this
+       list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright notice,
+       this list of conditions and the following disclaimer in the documentation
+       and/or other materials provided with the distribution.
+
+    3. Neither the name of the copyright holder nor the names of its
+       contributors may be used to endorse or promote products derived from
+       this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"AutoCAD" and "DWG" are trademarks of Autodesk, Inc. BIMCraft is not
+affiliated with, endorsed by, or sponsored by Autodesk; the names identify the
+file format read. No Autodesk code or content is used.
+
+==============================================================================
+IBM Plex, the desktop app's lettering
+==============================================================================
+
+The desktop app (bimcraft) letters its windows in two fonts that are built into its executable (crates/ui-egui/src/style.rs
+includes them when it is compiled). They are kept in assets/fonts of the source:
+
+  IBM Plex Sans, the variable font, Version 3.201
+    assets/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf, 537244 bytes
+    sha256 3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3
+    its name table says: Copyright 2019 IBM Corp. All rights reserved.
+
+  IBM Plex Mono Regular, Version 2.3
+    assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf, 135580 bytes
+    sha256 6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46
+    its name table says: Copyright 2017 IBM Corp. All rights reserved.
+
+The notice that heads the licence file beside each of them reads:
+
+    Copyright (c) 2017 IBM Corp. with Reserved Font Name "Plex"
+
+These Font Software files are licensed under the SIL Open Font License, Version 1.1. Its text is in
+assets/fonts/ibm-plex-sans/OFL.txt and assets/fonts/ibm-plex-mono/OFL.txt (the same text, one beside each font), and every
+copy of BIMCraft carries it: in a package the two files are fonts/ibm-plex-sans/OFL.txt and fonts/ibm-plex-mono/OFL.txt
+beside this file (in the Linux packages under /usr/share/doc/bimcraft, in the macOS app in Contents/Resources).
+
+BIMCraft does not change the fonts: it picks a weight of the variable font when it draws, and that is all. "Plex" is a
+Reserved Font Name, so the fonts keep it. "IBM Plex" is a trademark of IBM Corp, registered in many jurisdictions worldwide.
+The place the two files were obtained from was not recorded when they were added.
+
+==============================================================================
+Map coordinate systems: EPSG, crs-definitions and proj4rs
+==============================================================================
+
+The core (bimcraft-core) converts a project's shared coordinates to WGS84
+through two crates, unmodified:
+
+  crs-definitions  CC0-1.0            EPSG's CRS definitions as proj strings
+    https://crates.io/crates/crs-definitions/0.6.0
+  proj4rs          MIT OR Apache-2.0  map projections, a Rust PROJ.4
+    https://crates.io/crates/proj4rs/0.3.0
+
+The definitions come from the EPSG Geodetic Parameter Dataset, maintained by
+the International Association of Oil & Gas Producers (IOGP), https://epsg.org,
+used under its terms of use. BIMCraft names each system by its EPSG code and
+name as the dataset gives them; it does not change the dataset's data.
+
+==============================================================================
+World map: Natural Earth
+==============================================================================
+
+The Coordinates window's offline world map (assets/map/world.bin) is drawn
+from Natural Earth's 1:110m land polygons and land borders, packed smaller and
+rounded to hundredths of a degree. Made with Natural Earth. Free vector and
+raster map data @ naturalearthdata.com. Natural Earth is in the public domain.
+  https://github.com/nvkelso/natural-earth-vector
+
+The places a map system is found by (assets/map/places.tsv) are Natural Earth's
+1:50m countries (with their names in several languages) and 1:10m populated
+places, their names and positions only. Made with Natural Earth.
+
+==============================================================================
+Pictures: jpeg-encoder and zune-jpegxl
+==============================================================================
+
+The core (bimcraft-core) writes JPEG and JPEG XL pictures of views and sheets
+through two crates, unmodified:
+
+  jpeg-encoder  (MIT OR Apache-2.0) AND IJG  JPEG
+    https://crates.io/crates/jpeg-encoder/0.7.1
+  zune-jpegxl   MIT OR Apache-2.0 OR Zlib    JPEG XL, lossless
+    https://crates.io/crates/zune-jpegxl/0.5.2
+
+This software is based in part on the work of the Independent JPEG Group.
+jpeg-encoder's forward DCT (src/fdct.rs, src/avx2/fdct.rs) is ported from
+mozjpeg and carries the IJG's terms; the rest of the crate is MIT OR
+Apache-2.0.
+
+==============================================================================
+PDF: krilla
+==============================================================================
+
+The core (bimcraft-core) writes PDF files, PDF/A among them, through krilla,
+unmodified:
+
+  krilla  MIT OR Apache-2.0  PDF writing and PDF/A checks
+    by Laurenz Stampfl and its contributors
+    https://github.com/LaurenzV/krilla
+    https://crates.io/crates/krilla/0.8.2
+
+Its own dependencies are all permissive: MIT or Apache-2.0 for most
+(pdf-writer, xmp-writer, subsetter, skrifa, png, zune-jpeg, gif, image-webp),
+Zlib, BSD-2-Clause (arrayref), BSD-3-Clause (tiny-skia-path, as tiny-skia
+already is) and Unicode-3.0 (yoke, zerofrom). The sRGB and grey colour profiles it puts in a file's
+output intent are from Compact-ICC-Profiles
+(https://github.com/saucecontrol/Compact-ICC-Profiles), released under CC0 1.0.
+
+==============================================================================
+Reading PDFs: hayro, and PDFium's Foxit fonts
+==============================================================================
+
+The core (bimcraft-core) draws a PDF's page to place it in a view (Insert >
+PDF) through hayro, unmodified:
+
+  hayro  Apache-2.0 OR MIT  PDF interpretation and rendering, in Rust
+    by Laurenz Stampfl and its contributors
+    https://github.com/LaurenzV/hayro
+    https://crates.io/crates/hayro/0.10.0
+
+Its own crates (hayro-syntax, hayro-interpret, hayro-font, hayro-cmap,
+hayro-jbig2, hayro-jpeg2000, hayro-ccitt, hayro-postscript) are Apache-2.0 OR
+MIT, and so are vello_cpu, vello_common, kurbo, peniko, skrifa and the rest of
+its dependencies but these: BSD-3-Clause AND MIT (brotli,
+brotli-decompressor), BSD-3-Clause (alloc-no-stdlib, alloc-stdlib),
+BSD-3-Clause OR Apache-2.0 (moxcms, pic-scale, pxfm), Apache-2.0
+(ab_glyph_rasterizer), Zlib (zlib-rs, foldhash), MIT (phf, libm) and
+Unicode-3.0 (yoke, zerofrom).
+
+hayro-font carries fourteen Type 1 fonts from PDFium, built into BIMCraft's
+executables, which draw a PDF's text in the standard fonts it doesn't embed
+(Helvetica, Times, Courier, Symbol, ZapfDingbats): FoxitSans, FoxitSerif and
+FoxitFixed in their regular, bold, italic and bold italic, FoxitSymbol and
+FoxitDingbats. BIMCraft does not change them. They carry this notice:
+
+    Copyright 2014 PDFium Authors. All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+       * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+       * Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer
+    in the documentation and/or other materials provided with the
+    distribution.
+       * Neither the name of Google Inc. nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+"Foxit" is a trademark of Foxit Software Inc.; the fonts keep the names PDFium
+gave them. BIMCraft is not affiliated with Foxit or Google.
+
+==============================================================================
+RAL Classic colour values
+==============================================================================
+
+The numbers, English names and CIELAB values of the RAL Classic colours in
+crates/core/src/ral.rs are taken from the Color library for Haskell,
+https://github.com/lehins/Color (Graphics.Color.Standard.RAL, version 0.4.1),
+which carries this licence:
+
+    Copyright Alexey Kuleshevich (c) 2019-2025
+
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+        * Redistributions of source code must retain the above copyright
+          notice, this list of conditions and the following disclaimer.
+
+        * Redistributions in binary form must reproduce the above
+          copyright notice, this list of conditions and the following
+          disclaimer in the documentation and/or other materials provided
+          with the distribution.
+
+        * Neither the name of Alexey Kuleshevich nor the names of other
+          contributors may be used to endorse or promote products derived
+          from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+"RAL" is a trademark of its owner, who has no connection with this project. The
+name appears only to identify the colours. The sRGB values shown are
+approximations worked out from the CIELAB values above.
+
+==============================================================================
+Starter material pictures (crates/core/assets/materials)
+==============================================================================
+
+The pictures of the starter materials Grass, Gravel, Wood, Paving and Water come
+from OpenGameArt.org. Each was shrunk to 128 pixels on its longest side and
+saved again as a JPEG. Those of Pine, OSB, MDF, Marble and Siding were
+generated for BIMCraft (Siding's with an AI image generator) and are its own.
+
+"Paving - Grey and slightly greenish bricks- Seamless Texture with normalmap"
+by Keith333, https://opengameart.org/content/paving-grey-and-slightly-greenish-bricks-seamless-texture-with-normalmap
+licensed under CC BY 3.0, https://creativecommons.org/licenses/by/3.0/
+Changed: shrunk and re-encoded.
+
+These are dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/); they are credited here as
+a courtesy:
+  "Grass Texture,seamless 2d" by surfacecurve,
+    https://opengameart.org/content/grass-textureseamless-2d
+  "Surface pack - ground1.jpg" by prolific,
+    https://opengameart.org/content/surface-pack-ground1jpg
+  "Wood Texture Tiles" by JCW,
+    https://opengameart.org/content/wood-texture-tiles
+  "Photorealistic Texture Pack 3 - PTP-Elements_07-256x256.png" by Screaming
+    Brain Studios,
+    https://opengameart.org/content/photorealistic-texture-pack-3-ptp-elements07-256x256png
+
+==============================================================================
+Point clouds: laz
+==============================================================================
+
+The core (bimcraft-core) reads LAZ and COPC point clouds, LAS whose points
+LASzip compressed, through the laz crate, unmodified, without its `parallel`
+feature:
+
+  laz  Apache-2.0  a Rust port of LASzip's decompression
+    Copyright 2023 Thomas Montaigu
+    https://github.com/tmontaigu/laz-rs
+    https://crates.io/crates/laz/0.14.0
+
+Its own dependencies are byteorder (Unlicense OR MIT) and num-traits (MIT OR
+Apache-2.0). The Apache License 2.0's text is in LICENSE-APACHE.

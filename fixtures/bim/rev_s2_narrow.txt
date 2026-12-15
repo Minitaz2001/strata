@@ -1,0 +1,3 @@
+type {"category":"door","name":"D32 Exit 90min","width":813,"height":2134}
+@d = elements {"category":"door","field":"Mark","value":"XL1_S2"}
+modify {"id":"@d.elements.0.id","type":"D32 Exit 90min","params":{"ClearWidth":762}}

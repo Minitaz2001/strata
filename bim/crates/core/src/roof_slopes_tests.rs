@@ -1,0 +1,514 @@
+//! A slope for each edge of a roof by footprint (`slopes`, file format 15), through the commands every front end drives.
+
+use serde_json::{Value, json};
+
+use crate::engine::Session;
+use crate::geom::P2;
+use crate::model::{Element, Roof};
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+}
+
+fn fails(s: &mut Session, id: &str, p: Value) -> String {
+    let before = s.model.clone();
+    let e = s.execute(id, &p).expect_err(&format!("{id} {p} should fail"));
+    assert_eq!(*s.model, *before, "a refused {id} changes nothing");
+    e
+}
+
+/// An 8 by 6 m rectangle: its edges are south (0), east (1), north (2) and west (3).
+fn rect() -> Value {
+    json!([[0, 0], [8000, 0], [8000, 6000], [0, 6000]])
+}
+
+fn roof_of(s: &Session, id: u64) -> &Roof {
+    let Some(Element::Roof(r)) = s.model.elements.get(id) else { panic!("no roof {id}") };
+    r
+}
+
+/// How steep each face of a roof is, as rise over run, flattest first.
+fn pitches(s: &Session, id: u64) -> Vec<f64> {
+    let mut g: Vec<f64> = s.model.roof_faces(roof_of(s, id)).unwrap().iter().map(|(_, plane)| plane.g.length()).collect();
+    g.sort_by(f64::total_cmp);
+    g
+}
+
+/// How high roof `id`'s top is over (`x`, `y`), mm above Level 1.
+fn top(s: &Session, id: u64, x: f64, y: f64) -> f64 {
+    crate::view3d::tops_at(&s.model, P2(x, y)).get(&id).copied().unwrap_or(f64::NAN)
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn tan(degrees: f64) -> f64 {
+    degrees.to_radians().tan()
+}
+
+#[test]
+fn roof_faces_keep_their_defining_edge_identity_through_winding_and_joining() {
+    for clockwise in [false, true] {
+        let mut s = Session::default();
+        let mut boundary = vec![P2(0.0, 0.0), P2(8000.0, 0.0), P2(8000.0, 6000.0), P2(0.0, 6000.0)];
+        if clockwise {
+            boundary.reverse();
+        }
+        let id = run(&mut s, "roof", json!({"boundary":boundary,"slope":30,"slopes":[20,30,40,50],"overhang":600}))["id"].as_u64().unwrap();
+        let r = roof_of(&s, id);
+        let indexed = s.model.roof_faces_by_edge(r).unwrap();
+        assert_eq!(indexed.len(), 4);
+        assert_eq!(indexed.iter().map(|(_, face)| face.clone()).collect::<Vec<_>>(), s.model.roof_faces(r).unwrap());
+        for (edge, (_, plane)) in &indexed {
+            assert!(near(plane.g.length(), tan(r.edge_slopes()[*edge])));
+            let (a, b) = r.edges().nth(*edge).unwrap();
+            assert!(near(plane.at(a), s.model.roof_eave_height(r)));
+            assert!(near(plane.at(b), s.model.roof_eave_height(r)));
+        }
+        run(&mut s, "modify", json!({"id":id,"gables":[1,3]}));
+        let indexed = s.model.roof_faces_by_edge(roof_of(&s, id)).unwrap();
+        assert_eq!(indexed.iter().map(|(edge, _)| *edge).collect::<std::collections::BTreeSet<_>>(), [0, 2].into_iter().collect());
+        let host = run(&mut s, "roof", json!({"boundary":[[3000,-1000],[10000,-1000],[10000,7000],[3000,7000]],"slope":25}))["id"]
+            .as_u64()
+            .unwrap();
+        run(&mut s, "modify", json!({"id":id,"join":host}));
+        let r = roof_of(&s, id);
+        let indexed = s.model.roof_faces_by_edge(r).unwrap();
+        assert!(!indexed.is_empty());
+        assert_eq!(indexed.iter().map(|(_, face)| face.clone()).collect::<Vec<_>>(), s.model.roof_faces(r).unwrap());
+        assert!(indexed.iter().all(|(edge, _)| [0, 2].contains(edge)));
+    }
+}
+
+#[test]
+fn roof_faces_keep_courtyard_edge_numbers_with_opposite_ring_windings() {
+    for reverse in [false, true] {
+        let mut s = Session::new();
+        let mut outer = vec![P2(0.0, 0.0), P2(20000.0, 0.0), P2(20000.0, 20000.0), P2(0.0, 20000.0)];
+        let mut inner = vec![P2(8000.0, 8000.0), P2(12000.0, 8000.0), P2(12000.0, 12000.0), P2(8000.0, 12000.0)];
+        if reverse {
+            outer.reverse();
+            inner.reverse();
+        }
+        let id = run(&mut s, "roof", json!({"boundary":outer,"courtyards":[inner],"slope":30,"slopes":[25,30,35,40,26,31,36,41]}))["id"]
+            .as_u64()
+            .unwrap();
+        let r = roof_of(&s, id);
+        let faces = s.model.roof_faces_by_edge(r).unwrap();
+        assert_eq!(faces.iter().map(|(i, _)| *i).collect::<std::collections::BTreeSet<_>>(), (0..8).collect());
+        for (edge, (_, plane)) in faces {
+            let (a, b) = r.edges().nth(edge).unwrap();
+            assert!(near(plane.g.length(), tan(r.edge_slopes()[edge])));
+            assert!(near(plane.at(a), s.model.roof_eave_height(r)));
+            assert!(near(plane.at(b), s.model.roof_eave_height(r)));
+        }
+    }
+}
+
+#[test]
+fn an_overall_pitch_edit_cannot_translate_explicit_roof_planes_without_confirmation() {
+    let mut moved = Vec::new();
+    for (name, slopes, gables) in [
+        ("uniform", json!([30, 30, 30, 30]), json!([])),
+        ("unequal", json!([30, 45, 30, 45]), json!([])),
+        ("mixed", json!([0, 45, 0, 45]), json!([])),
+        ("shed", json!([30, 0, 0, 0]), json!([1, 2, 3])),
+    ] {
+        let mut s = Session::new();
+        let id = run(
+            &mut s,
+            "roof",
+            json!({"boundary":rect(), "slope":30, "slopes":slopes,
+            "gables":gables, "overhang":600, "offset":250}),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        let before = s.model.clone();
+        let r = roof_of(&s, id);
+        assert_eq!(s.model.roof_pitch_summary(r).unwrap().common, if matches!(name, "uniform" | "shed") { Some(30.0) } else { None });
+        let planes = s.model.roof_faces(r).unwrap();
+        let base = s.model.elevation(r.level) + r.offset;
+        let eave = planes[0].1.at(r.boundary[0]);
+        let result = s.execute("modify", &json!({"id":id, "slope":45}));
+        let r = roof_of(&s, id);
+        let after = s.model.roof_faces(r).unwrap();
+        let shifted = planes
+            .iter()
+            .zip(&after)
+            .filter(|((_, a), (_, b))| {
+                // The east/west planes are the explicit ones in the mixed fixture.
+                (name != "mixed" || a.g.0.abs() > 0.0) && !near(a.z, b.z)
+            })
+            .count();
+        eprintln!(
+            "{name}: base={base}, eave_before={eave}, eave_after={}, shifted_explicit={shifted}, accepted={}",
+            after[0].1.at(r.boundary[0]),
+            result.is_ok()
+        );
+        assert_eq!(r.offset, 250.0);
+        if shifted > 0 {
+            moved.push(name);
+        }
+        if result.is_err() {
+            assert_eq!(*s.model, *before);
+        }
+        assert!(result.is_err(), "an unconfirmed overall edit must be refused");
+    }
+    assert!(moved.is_empty(), "overall slope translated explicit roof planes: {moved:?}");
+}
+
+#[test]
+fn overall_roof_pitch_choices_warn_then_apply_atomically_and_reopen() {
+    for mode in ["inherited", "all"] {
+        let mut s = Session::new();
+        let id = run(&mut s, "roof", json!({"boundary":rect(), "slope":30, "slopes":[0,45,0,45], "overhang":600}))["id"].as_u64().unwrap();
+        let wall = run(&mut s, "wall", json!({"points":[[7900,1000],[7900,5000]], "attach_top":id}))["ids"][0].as_u64().unwrap();
+        let before = s.model.clone();
+        let history = s.history().len();
+        let error = fails(&mut s, "modify", json!({"id":id, "slope":40, "roof_slope_mode":mode}));
+        assert!(error.contains("eave") && error.contains("allow_eave_change"), "{error}");
+        assert_eq!(s.history().len(), history);
+        run(&mut s, "modify", json!({"id":id, "slope":40, "roof_slope_mode":mode, "allow_eave_change":true}));
+        let r = roof_of(&s, id);
+        assert_eq!(r.offset, 0.0);
+        assert_eq!(r.slopes, if mode == "all" { vec![0.0, 40.0, 0.0, 40.0] } else { vec![0.0, 45.0, 0.0, 45.0] });
+        assert_eq!(s.model.guid(id), before.guid(id));
+        let faces = s.model.roof_faces(r).unwrap();
+        assert!(near(faces[0].1.at(r.boundary[0]), 3000.0 - 600.0 * tan(40.0)));
+        let slopes = pitches(&s, id);
+        assert!(near(slopes[0], tan(40.0)) && near(slopes[3], tan(if mode == "all" { 40.0 } else { 45.0 })));
+        let edited = s.model.clone();
+        let (opened, left) = crate::model::Model::read(&edited.to_json().unwrap()).unwrap();
+        assert!(left.is_empty());
+        assert_eq!(opened.roof_faces(r).unwrap(), faces);
+        assert_eq!(opened.elements.get(wall), edited.elements.get(wall));
+        assert_eq!(s.history().len(), history + 1);
+        run(&mut s, "undo", json!({}));
+        assert_eq!(*s.model, *before);
+        run(&mut s, "redo", json!({}));
+        assert_eq!(*s.model, *edited);
+        fails(&mut s, "modify", json!({"id":id,"slope":50,"roof_slope_mode":"secret"}));
+        fails(&mut s, "modify", json!({"id":id,"slope":50,"allow_eave_change":"yes"}));
+    }
+}
+
+#[test]
+fn roof_sketch_defines_slope_makes_a_shed_and_edits_in_one_history_step() {
+    let mut s = Session::new();
+    let id = run(&mut s, "roof", json!({"boundary": [[0,0],[3048,0],[3048,1219.2],[0,1219.2]], "slope": 20}))["id"].as_u64().unwrap();
+    let wall = run(&mut s, "wall", json!({"points": [[1524,100],[1524,1119.2]], "attach_top": id}))["ids"][0].as_u64().unwrap();
+    let before = s.model.clone();
+    let mut lines = run(&mut s, "edit_boundary", json!({"id": id}))["sketch"].clone();
+    for (i, line) in lines.as_array_mut().unwrap().iter_mut().enumerate() {
+        line["defines_slope"] = json!(i == 0);
+        line["slope"] = json!(26.56505117707799);
+    }
+    let steps = s.history().len();
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert_eq!(s.history().len(), steps + 1);
+    assert_eq!(roof_of(&s, id).gables, vec![1, 2, 3]);
+    let faces = s.model.roof_faces(roof_of(&s, id)).unwrap();
+    assert_eq!(faces.len(), 1);
+    let plane = faces[0].1;
+    assert!(near(plane.at(P2(1524.0, 1219.2)) - plane.at(P2(1524.0, 0.0)), 609.6), "24 inches rise over 48 inches run, south edge low");
+    assert!(near(top(&s, wall, 1524.0, 609.6), plane.at(P2(1524.0, 609.6))), "attached wall follows changed underside");
+    let after = s.model.clone();
+    run(&mut s, "undo", json!({}));
+    assert_eq!(*s.model, *before);
+    run(&mut s, "redo", json!({}));
+    assert_eq!(*s.model, *after);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shed.bimcraft");
+    run(&mut s, "save", json!({"path": path}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "open", json!({"path": path}));
+    assert_eq!(reopened.model.roof_faces(roof_of(&reopened, id)).unwrap(), faces);
+    assert!(near(top(&reopened, wall, 1524.0, 609.6), plane.at(P2(1524.0, 609.6))));
+    let read = run(&mut reopened, "edit_boundary", json!({"id": id}));
+    for (i, line) in read["sketch"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(line["defines_slope"], json!(i == 0));
+    }
+    assert!(roof_of(&reopened, id).sketch.iter().all(|l| l.slope.is_none()));
+    // Reactivate a former gable through the same command, retaining its independent pitch.
+    let mut lines = read["sketch"].clone();
+    lines[2]["defines_slope"] = json!(true);
+    lines[2]["slope"] = json!(45);
+    run(&mut reopened, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert_eq!(roof_of(&reopened, id).gables, vec![1, 3]);
+    let slopes = pitches(&reopened, id);
+    assert_eq!(slopes.len(), 2);
+    assert!(near(slopes[0], 0.5) && near(slopes[1], 1.0));
+}
+
+#[test]
+fn roof_sketch_defines_slope_creates_a_shed_and_normalizes_automatic_gables() {
+    let mut s = Session::new();
+    let lines = json!([
+        {"start": [0,0], "end": [8000,0], "defines_slope": true, "slope": 30},
+        {"start": [8000,0], "end": [8000,6000], "defines_slope": false},
+        {"start": [8000,6000], "end": [0,6000], "defines_slope": false},
+        {"start": [0,6000], "end": [0,0], "defines_slope": false}
+    ]);
+    let id = run(&mut s, "roof", json!({"sketch": lines, "overhang": 100}))["id"].as_u64().unwrap();
+    assert_eq!(roof_of(&s, id).gables, vec![1, 2, 3]);
+    assert_eq!(s.model.roof_faces(roof_of(&s, id)).unwrap().len(), 1);
+    assert_eq!(roof_of(&s, id).boundary[0], P2(-100.0, -100.0));
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "gable": true}))["id"].as_u64().unwrap();
+    let mut lines = run(&mut s, "edit_boundary", json!({"id": id}))["sketch"].clone();
+    assert_eq!(lines[1]["defines_slope"], json!(false));
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert!(roof_of(&s, id).gable, "an unchanged choice preserves automatic gables");
+    lines[1]["defines_slope"] = json!(true);
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert!(!roof_of(&s, id).gable);
+    assert_eq!(roof_of(&s, id).gables, vec![3]);
+    let mut lines = run(&mut s, "edit_boundary", json!({"id": id}))["sketch"].clone();
+    for l in lines.as_array_mut().unwrap() {
+        l["defines_slope"] = json!(false);
+    }
+    let steps = s.history().len();
+    assert!(fails(&mut s, "edit_boundary", json!({"id": id, "sketch": lines})).contains("none of its edges slopes"));
+    assert_eq!(s.history().len(), steps, "invalid draft consumes no history");
+}
+
+#[test]
+fn a_rectangle_with_two_edges_at_30_degrees_and_two_at_45_has_faces_at_those_pitches() {
+    let mut s = Session::new();
+    // South and north at 30°, east and west at 45°.
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30, "slopes": [30, 45, 30, 45]}))["id"].as_u64().unwrap();
+    let g = pitches(&s, id);
+    let want = [tan(30.0), tan(30.0), tan(45.0), tan(45.0)];
+    assert!(g.len() == 4 && g.iter().zip(want).all(|(a, b)| near(*a, b)), "{g:?}");
+    // The eaves are level, so the slopes meet along their hips: the south and west faces are one height where they meet.
+    let faces = s.model.roof_faces(roof_of(&s, id)).unwrap();
+    let plane = |along_y: bool| {
+        faces.iter().map(|(_, p)| *p).find(|p| {
+            (p.g.length() - tan(if along_y { 30.0 } else { 45.0 })).abs() < 1e-9 && (p.g.1 > 1e-9) == along_y && (p.g.0 > 1e-9) != along_y
+        })
+    };
+    let (south, west) = (plane(true).unwrap(), plane(false).unwrap());
+    let hip = P2(500.0, 500.0 * tan(45.0) / tan(30.0));
+    assert!(near(south.at(hip), west.at(hip)) && near(south.at(hip), 3000.0 + 500.0), "{} {}", south.at(hip), west.at(hip));
+    // The ridge, where the 30° slopes meet, 3 m in from both of them.
+    let ridge = 3000.0 + 3000.0 * tan(30.0) + 300.0 / 30f64.to_radians().cos();
+    assert!(near(top(&s, id, 4000.0, 3000.0), ridge), "{}", top(&s, id, 4000.0, 3000.0));
+    // And near the west end, 500 mm from the eave, the 45° slope.
+    assert!(near(top(&s, id, 500.0, 3000.0), 3000.0 + 500.0 + 300.0 / 45f64.to_radians().cos()));
+}
+
+#[test]
+fn a_roofs_slopes_are_changed_with_modify_and_zero_is_the_roofs_own() {
+    let mut s = Session::new();
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30}))["id"].as_u64().unwrap();
+    assert!(roof_of(&s, id).slopes.is_empty(), "every edge at `slope`");
+    let flat = pitches(&s, id);
+    assert!(flat.iter().all(|g| near(*g, tan(30.0))), "{flat:?}");
+    // Zero for an edge is the roof's slope, so a list of zeros is the roof as it was.
+    run(&mut s, "modify", json!({"id": id, "slopes": [0, 0, 0, 0]}));
+    assert_eq!(pitches(&s, id), flat);
+    run(&mut s, "modify", json!({"id": id, "slopes": [0, 45, 0, 45]}));
+    let g = pitches(&s, id);
+    assert!(near(g[0], tan(30.0)) && near(g[3], tan(45.0)), "{g:?}");
+    // Edges with none of their own follow the roof when its slope changes.
+    run(&mut s, "modify", json!({"id": id, "slope": 20, "roof_slope_mode": "inherited"}));
+    let g = pitches(&s, id);
+    assert!(near(g[0], tan(20.0)) && near(g[1], tan(20.0)) && near(g[2], tan(45.0)), "{g:?}");
+    // An empty list is every edge at `slope` again.
+    run(&mut s, "modify", json!({"id": id, "slopes": []}));
+    assert!(pitches(&s, id).iter().all(|g| near(*g, tan(20.0))));
+}
+
+#[test]
+fn a_gable_edge_stays_upright_whatever_its_slope() {
+    let mut s = Session::new();
+    for slopes in [json!([]), json!([30, 60, 30, 60]), json!([0, 10, 0, 74])] {
+        let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30, "slopes": slopes, "gables": [1, 3]}))["id"].as_u64().unwrap();
+        // Two slopes only, the 30° ones; the ridge runs out to the upright ends.
+        let g = pitches(&s, id);
+        assert!(g.len() == 2 && g.iter().all(|g| near(*g, tan(30.0))), "{slopes}: {g:?}");
+        let ridge = 3000.0 + 3000.0 * tan(30.0) + 300.0 / 30f64.to_radians().cos();
+        assert!(near(top(&s, id, 7999.0, 3000.0), ridge), "{slopes}");
+    }
+}
+
+#[test]
+fn a_list_of_the_wrong_length_or_a_slope_out_of_range_is_refused_saying_which_edge() {
+    let mut s = Session::new();
+    let e = fails(&mut s, "roof", json!({"boundary": rect(), "slope": 30, "slopes": [30, 45, 30]}));
+    assert!(e.contains("slopes") && e.contains("3") && e.contains("4 edges"), "{e}");
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30}))["id"].as_u64().unwrap();
+    let e = fails(&mut s, "modify", json!({"id": id, "slopes": [30, 45, 30, 45, 30]}));
+    assert!(e.contains("slopes") && e.contains("5") && e.contains("4 edges"), "{e}");
+    let e = fails(&mut s, "modify", json!({"id": id, "slopes": [30, 80, 30, 30]}));
+    assert!(e.contains("edge 1") && e.contains("75"), "{e}");
+    let e = fails(&mut s, "modify", json!({"id": id, "slopes": [30, 30, -5, 30]}));
+    assert!(e.contains("edge 2"), "{e}");
+    let e = fails(&mut s, "modify", json!({"id": id, "slopes": [1e300, 30, 30, 30]}));
+    assert!(e.contains("edge 0"), "{e}");
+    let e = fails(&mut s, "modify", json!({"id": id, "slopes": "steep"}));
+    assert!(e.contains("invalid type") && e.contains("sequence"), "{e}");
+    // An extrusion has no footprint edges to give slopes to.
+    let e = fails(
+        &mut s,
+        "roof",
+        json!({"extrusion": {"line": [[0, 0], [4000, 0]], "profile": [[0, 0], [2000, 1000], [4000, 0]], "to": 3000}, "slopes": [30]}),
+    );
+    assert!(e.contains("slopes") && e.contains("extrusion"), "{e}");
+}
+
+#[test]
+fn edges_are_numbered_on_through_the_courtyards() {
+    let mut s = Session::new();
+    let court = json!([[[2000, 2000], [6000, 2000], [6000, 4000], [2000, 4000]]]);
+    let e = fails(&mut s, "roof", json!({"boundary": rect(), "courtyards": court, "slope": 30, "slopes": [30, 30, 30, 30]}));
+    assert!(e.contains("8 edges"), "{e}");
+    // The courtyard's south edge, number 4, at 45°.
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "courtyards": court, "slope": 30, "slopes": [0, 0, 0, 0, 45, 0, 0, 0]}))["id"]
+        .as_u64()
+        .unwrap();
+    let g = pitches(&s, id);
+    assert_eq!(g.len(), 8);
+    assert_eq!(g.iter().filter(|g| near(**g, tan(45.0))).count(), 1, "{g:?}");
+    assert_eq!(g.iter().filter(|g| near(**g, tan(30.0))).count(), 7, "{g:?}");
+}
+
+#[test]
+fn a_roof_with_slopes_is_saved_and_opened_in_the_current_format() {
+    let mut s = Session::new();
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30, "slopes": [30, 45, 30, 45]}))["id"].as_u64().unwrap();
+    let mut v: Value = serde_json::from_str(&s.model.to_json().unwrap()).unwrap();
+    assert_eq!(v["format"], crate::model::FORMAT);
+    let guid = s.model.guid(id).to_string();
+    let saved = v["elements"].as_object().unwrap().values().find(|e| e["guid"] == json!(guid)).unwrap().clone();
+    assert_eq!(saved["slopes"], json!([30.0, 45.0, 30.0, 45.0]));
+    // Read as it was written, with nothing left out.
+    let (m, left_out) = crate::model::Model::read(&v.to_string()).unwrap();
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert_eq!(m.elements.get(id), s.model.elements.get(id));
+    // A roof of an older file has none, and every edge slopes at the roof's.
+    let key = v["elements"].as_object().unwrap().iter().find(|(_, e)| e["guid"] == json!(guid)).map(|(k, _)| k.clone()).unwrap();
+    v["elements"][&key].as_object_mut().unwrap().remove("slopes");
+    v["format"] = json!(14);
+    let (m, left_out) = crate::model::Model::read(&v.to_string()).unwrap();
+    assert!(left_out.is_empty() && m.format == crate::model::FORMAT, "{left_out:?}");
+    let Some(Element::Roof(r)) = m.elements.get(id) else { panic!() };
+    assert!(r.slopes.is_empty());
+}
+
+#[test]
+fn editing_a_roofs_boundary_keeps_the_slope_of_an_edge_that_stays_or_is_cut_in_two() {
+    let mut s = Session::new();
+    let id = run(&mut s, "roof", json!({"boundary": rect(), "slope": 30, "slopes": [30, 45, 30, 45]}))["id"].as_u64().unwrap();
+    // Edit Boundary hands the lines back with the slope each edge has.
+    let now = run(&mut s, "edit_boundary", json!({"id": id}));
+    let given: Vec<Option<f64>> = now["sketch"].as_array().unwrap().iter().map(|l| l.get("slope").and_then(Value::as_f64)).collect();
+    assert_eq!(given, [Some(30.0), Some(45.0), Some(30.0), Some(45.0)], "{now}");
+    // The north edge cut in two lines: both halves keep its slope, and the east and west edges theirs.
+    let lines = json!([
+        [[0, 0], [8000, 0]],
+        [[8000, 0], [8000, 6000]],
+        [[8000, 6000], [4000, 6000]],
+        [[4000, 6000], [0, 6000]],
+        [[0, 6000], [0, 0]]
+    ]);
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert_eq!(roof_of(&s, id).slopes, [30.0, 45.0, 30.0, 30.0, 45.0]);
+    // The south edge moved: a new edge is the roof's, the north edge stays.
+    run(&mut s, "undo", json!({}));
+    let lines = json!([[[0, -1000], [8000, -1000]], [[8000, -1000], [8000, 6000]], [[8000, 6000], [0, 6000]], [[0, 6000], [0, -1000]]]);
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert_eq!(roof_of(&s, id).slopes, [0.0, 0.0, 30.0, 0.0]);
+}
+
+#[test]
+fn a_sketch_line_gives_its_edges_a_slope_and_none_of_it_is_kept_in_the_roofs_sketch() {
+    let mut s = Session::new();
+    let line = |a: [i32; 2], b: [i32; 2], slope: Value| json!({"start": a, "end": b, "slope": slope});
+    // A new roof drawn as lines: the east and west lines at 45°; a line with no slope is the roof's.
+    let lines = json!([
+        {"start": [0, 0], "end": [8000, 0]},
+        line([8000, 0], [8000, 6000], json!(45)),
+        {"start": [8000, 6000], "end": [0, 6000]},
+        line([0, 6000], [0, 0], json!(45)),
+    ]);
+    let id = run(&mut s, "roof", json!({"sketch": lines, "slope": 30}))["id"].as_u64().unwrap();
+    assert_eq!(roof_of(&s, id).slopes, [0.0, 45.0, 0.0, 45.0]);
+    assert!(roof_of(&s, id).sketch.iter().all(|l| l.slope.is_none()), "the roof's slopes are its own: {:?}", roof_of(&s, id).sketch);
+    // Edited: the east line 50°, the west line sent back to the roof's with a slope of 0, which is not "no slope given".
+    let lines = json!([
+        {"start": [0, 0], "end": [8000, 0]},
+        line([8000, 0], [8000, 6000], json!(50)),
+        {"start": [8000, 6000], "end": [0, 6000]},
+        line([0, 6000], [0, 0], json!(0)),
+    ]);
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": lines}));
+    assert_eq!(roof_of(&s, id).slopes, [0.0, 50.0, 0.0, 0.0]);
+    // Lines that give no slope leave the edges theirs.
+    let plain = json!([[[0, 0], [8000, 0]], [[8000, 0], [8000, 6000]], [[8000, 6000], [0, 6000]], [[0, 6000], [0, 0]]]);
+    run(&mut s, "edit_boundary", json!({"id": id, "sketch": plain}));
+    assert_eq!(roof_of(&s, id).slopes, [0.0, 50.0, 0.0, 0.0]);
+    // A slope out of range is refused, saying which edge.
+    let e = fails(
+        &mut s,
+        "edit_boundary",
+        json!({"id": id, "sketch": [line([0, 0], [8000, 0], json!(90)), {"start": [8000, 0], "end": [8000, 6000]}, {"start": [8000, 6000], "end": [0, 6000]}, {"start": [0, 6000], "end": [0, 0]}]}),
+    );
+    assert!(e.contains("edge 0") && e.contains("75"), "{e}");
+    // Only a roof has edges to slope: a floor's sketch is refused a line with one.
+    let e = fails(&mut s, "floor", json!({"sketch": lines}));
+    assert!(e.contains("slope") && e.contains("roof"), "{e}");
+}
+
+#[test]
+fn a_roof_whose_faces_cannot_be_found_says_its_area_is_unknown() {
+    let mut s = Session::new();
+    let id = run(&mut s, "roof", json!({"boundary": rect()}))["id"].as_u64().unwrap();
+    let mut m = (*s.model).clone();
+    let Some(Element::Roof(r)) = m.elements.get_mut(id) else { panic!("no roof {id}") };
+    r.gables = vec![99];
+    let warnings = m.warnings();
+    assert!(warnings.iter().any(|w| w.contains(&format!("roof {id}")) && w.contains("faces")), "{warnings:?}");
+    assert!(m.quantities(id).is_none(), "no area is known");
+}
+
+#[test]
+fn independent_pitches_keep_net_surface_and_plan_quantities_distinct_through_history_and_reopen() {
+    let mut s = Session::new();
+    let pitch = 0.5_f64.atan().to_degrees();
+    let id = run(
+        &mut s,
+        "roof",
+        json!({"boundary": rect(), "slope": pitch, "slopes": [0, 0, 45, 0], "gables": [1, 3], "overhang": 0,
+            "openings": [[[1000, 1000], [2000, 1000], [2000, 2000], [1000, 2000]]]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let check = |s: &mut Session, rise: f64| {
+        // The ridge divides the 6 m span where the two heights meet. The 1 m² skylight is on the south plane.
+        let south_run = 6.0 / (1.0 + rise);
+        let south_factor = (1.0 + rise * rise).sqrt();
+        let surface = 8.0 * (south_run * south_factor + (6.0 - south_run) * 2.0_f64.sqrt()) - south_factor;
+        let q = s.model.quantities(id).unwrap();
+        assert!(near(q.plan.unwrap() / 1e6, 47.0));
+        assert!(near(q.areas.net / 1e6, surface));
+        assert!(near(q.areas.openings / 1e6, south_factor));
+        let e = run(s, "elements", json!({"category": "roof"}));
+        let e = e["elements"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap();
+        assert_eq!(e["plan_area_m2"], json!(47.0));
+        assert_eq!(e["area_m2"], json!((surface * 100.0).round() / 100.0));
+        assert_eq!(e["openings_area_m2"], json!((south_factor * 100.0).round() / 100.0));
+    };
+    check(&mut s, 0.5);
+    run(&mut s, "modify", json!({"id": id, "slopes": [(2.0_f64 / 3.0).atan().to_degrees(), 0, 45, 0]}));
+    check(&mut s, 2.0 / 3.0);
+    run(&mut s, "undo", json!({}));
+    check(&mut s, 0.5);
+    run(&mut s, "redo", json!({}));
+    check(&mut s, 2.0 / 3.0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("independent-pitches.bimcraft");
+    run(&mut s, "save", json!({"path": path}));
+    run(&mut s, "open", json!({"path": path}));
+    check(&mut s, 2.0 / 3.0);
+}

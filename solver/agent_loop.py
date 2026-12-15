@@ -36,6 +36,10 @@ from graph_precheck import precheck  # noqa: E402
 
 DEFAULT_PRIORITY = {"zone": 1, "area": 3, "min_side": 4, "light": 6, "link": 9, "exit": 10, "pin": 10, "fill": 10, "cut": 10, "stack": 10}
 LOCKED = 9
+# least clear widths of egress components, mm (IBC 2021 1020.3 corridors, 1024.2 exit passageways; 44 in, and 36 in for
+# corridors only where the occupant load served is under 50, which the solver does not know, so 44 in is not assumed for
+# corridors): a floor the reviser never relaxes below, whatever the brief's own floor
+EGRESS_WIDTH_FLOOR_MM = {"exit_passageway": 1118, "corridor": 914}
 
 
 def prio(brief: dict, item: dict) -> int:
@@ -52,7 +56,9 @@ class DeterministicReviser:
     every zone at once, or every width in the conflict one notch toward its floor), or one item (mode "single")."""
 
     name = "deterministic"
-    SCOPE = {"zone": "brief"}
+    # S9: zones give only for the conflict's rooms (round 2, run1: one zone conflict deleted every zone of an 87-room
+    # building and the next solve found nothing in 240 s); a brief may still ask for {"zone": "brief"} in relax_scope
+    SCOPE: dict = {}
 
     def __init__(self, mode: str = "category"):
         assert mode in ("category", "single")
@@ -74,7 +80,10 @@ class DeterministicReviser:
             if (nlo, nhi) != (lo, hi):
                 return [{"op": "set", "room": r["id"], "field": "area_m2", "value": [nlo, nhi], "was": [lo, hi]}]
         if k == "min_side" and "min_side_mm" in r:
-            floor = r.get("min_side_floor_mm", 0)
+            # never below an egress width floor the kernel does not check (round S9: the loop "passed" a walk-up by
+            # narrowing its exit passageway to 840 mm clear, which no geometry predicate catches)
+            code = max([EGRESS_WIDTH_FLOOR_MM[x] for x in EGRESS_WIDTH_FLOOR_MM if r.get(x)] or [0])
+            floor = max(r.get("min_side_floor_mm", 0), code)
             nv = max(floor, r["min_side_mm"] - 300)
             if nv < r["min_side_mm"]:
                 return [{"op": "set", "room": r["id"], "field": "min_side_mm", "value": nv, "was": r["min_side_mm"]}]
@@ -85,6 +94,44 @@ class DeterministicReviser:
         return []
 
     def revise(self, brief: dict, state: dict) -> list[dict]:
+        if state.get("capacity"):
+            c = state["capacity"]
+            return [{"op": "add_fillers", "storey": c["storey"], "n": c["add_fillers"], "priority": 0,
+                     "because": f"{c['storey'] or 'the plan'} is infeasible with {c['had']} leftover pieces and feasible with {c['had'] + c['add_fillers']}: capacity, not a requirement"}]
+        return self.expand_stacks(brief, self._revise(brief, state))
+
+    @staticmethod
+    def expand_stacks(brief: dict, ops: list[dict]) -> list[dict]:
+        """A relaxation reaches every stacked copy of its room (a typical floor is one room per stack): relaxing L2's
+        copy alone only moves the conflict to L3, then L4 (round 2, run3)."""
+        by_stack: dict = {}
+        for r in brief["rooms"]:
+            if r.get("stack"):
+                by_stack.setdefault(r["stack"], []).append(r)
+        out, seen = [], set()
+        for o in ops:
+            out.append(o)
+            seen.add((o.get("room"), o.get("field")))
+        for o in ops:
+            r = next((x for x in brief["rooms"] if x["id"] == o.get("room")), None)
+            if r is None or not r.get("stack") or o["op"] not in ("set", "remove"):
+                continue
+            for p in by_stack[r["stack"]]:
+                if (p["id"], o["field"]) in seen or p.get(o["field"]) != r.get(o["field"]):
+                    continue
+                seen.add((p["id"], o["field"]))
+                out.append({**o, "room": p["id"], "because": f"stacked with {r['id']} ({r['stack']}): {o.get('because', '')}"})
+        return out
+
+    def _revise(self, brief: dict, state: dict) -> list[dict]:
+        conflict = state["conflict"]
+        probe = state.get("category_probe")
+        if probe:
+            # the conflict is not proved minimal; the categories that, dropped alone, restore feasibility are the real
+            # candidates, so relax among them first
+            narrowed = [it for it in conflict if it.get("kind") in probe]
+            if narrowed:
+                state = {**state, "conflict": narrowed}
         cands = sorted((prio(brief, it), i, it) for i, it in enumerate(state["conflict"]))
         for p, _, it in cands:
             if p >= LOCKED:
@@ -131,6 +178,8 @@ def apply(brief: dict, ops: list[dict]) -> dict:
                 r[o["field"]] = o["value"]
             else:
                 r.pop(o["field"], None)
+        elif o["op"] == "add_fillers":
+            b = rf.with_fillers(b, o["storey"], o["n"])
         elif o["op"] == "add_cut":
             b.setdefault("cuts", []).append(o["cut"])
         elif o["op"] == "tighten_cut":
@@ -238,12 +287,21 @@ def loop(brief: dict, out_dir: Path, iters: int, seconds: float, reviser) -> dic
             break
         res = rf.step(brief, seconds, out_dir / f"it{it:02d}", hint=hint, rank=lambda mt, b=brief: prio(b, mt))
         rec.update(status=res["status"], solve_s=res["solve_s"])
+        if "capacity" in res:
+            rec["capacity"] = res["capacity"]
+            rec["conflict_s"] = res.get("conflict_s")
+            ops = reviser.revise(brief, res)
+            rec["actions"] = ops
+            trace["iterations"].append(rec)
+            brief = apply(brief, ops)
+            continue
         if "conflict" in res:
             rec["conflict"] = [c["text"] for c in res["conflict"]]
             rec["conflict_storey"] = res.get("conflict_storey")
             rec["conflict_minimal"] = res.get("conflict_minimal")
             rec["conflict_s"] = res.get("conflict_s")
             rec["conflict_unproved"] = res.get("conflict_unproved")
+            rec["category_probe"] = res.get("category_probe")
             ops = reviser.revise(brief, res)
             rec["actions"] = ops
             trace["iterations"].append(rec)
@@ -310,6 +368,11 @@ def render(trace: dict) -> str:
         if r.get("conflict"):
             L.append(f"- conflict ({'proved minimal' if r.get('conflict_minimal') else 'NOT proved minimal'}, {r.get('conflict_s')} s):")
         unp = set(r.get("conflict_unproved") or [])
+        if r.get("capacity"):
+            c = r["capacity"]
+            L.append(f"- capacity: {c['storey'] or 'the plan'} infeasible with {c['had']} leftover pieces, feasible with {c['had'] + c['add_fillers']} ({r.get('conflict_s')} s): fillers added, no requirement relaxed")
+        if r.get("category_probe") is not None:
+            L.append(f"- category probe (dropped alone, makes it feasible): {', '.join(r['category_probe']) or 'none'}")
         if r.get("conflict_storey"):
             L.append(f"  - the conflict is on {r['conflict_storey']} alone (that storey is infeasible by itself)")
         for c in r.get("conflict", []):

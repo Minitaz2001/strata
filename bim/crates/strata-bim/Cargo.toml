@@ -1,0 +1,19 @@
+[package]
+name = "strata-bim"
+description = "Strata inside BIMCraft: a model compiled straight to building/1, checked by the kernel in process, and the revision gate on Central's commits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bimcraft-core = { workspace = true }
+strata-kernel = { workspace = true }
+serde_json = { workspace = true }
+
+[[bin]]
+name = "strata-bim"
+path = "src/main.rs"
