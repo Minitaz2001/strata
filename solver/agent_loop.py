@@ -5,8 +5,9 @@
 Contract of one iteration (everything lands in trace.json / trace.md):
   0. topology pre-check on the link graph (graph_precheck): errors stop the loop with the rooms named;
   1. solve the brief (warm-started from the last plan);
-  2a. INFEASIBLE -> the minimal conflicting set of requirements -> the reviser relaxes ONE of them (the lowest
-      priority; locked ones, priority >= 9, never) -> next iteration;
+  2a. INFEASIBLE -> the minimal conflicting set of requirements (labelled minimal / not proved minimal) -> the
+      reviser relaxes the lowest-priority category in it (locked ones, priority >= 9, never; floors never crossed)
+      -> next iteration;
   2b. a plan -> the kernel -> PASS: certify (certificates + independent verifier) and stop;
       NOT PASSING -> kernel facts become constraints of the brief:
         travel over the limit in room r -> a cut "every corner of r within L of some exit" (straight-line distance
@@ -47,9 +48,15 @@ def prio(brief: dict, item: dict) -> int:
 
 
 class DeterministicReviser:
-    """Relax the lowest-priority relaxable requirement of the conflict, one step at a time."""
+    """Relax the lowest-priority relaxable category of the conflict in one step (mode "category", the default: e.g.
+    every zone at once, or every width in the conflict one notch toward its floor), or one item (mode "single")."""
 
     name = "deterministic"
+    SCOPE = {"zone": "brief"}
+
+    def __init__(self, mode: str = "category"):
+        assert mode in ("category", "single")
+        self.mode = mode
 
     def relax_ops(self, brief: dict, item: dict) -> list[dict]:
         r = next((x for x in brief["rooms"] if x["id"] == item.get("room")), None)
@@ -59,9 +66,11 @@ class DeterministicReviser:
         if k == "zone" and "zone" in r:
             return [{"op": "remove", "room": r["id"], "field": "zone", "why": "zones are rough guidance"}]
         if k == "area" and "area_m2" in r:
+            # the range only widens toward the author's own bounds: down to area_floor_m2, up to area_ceiling_m2;
+            # a side without one stays put (no floor = the author did not say the room may shrink)
             lo, hi = r["area_m2"]
-            floor = r.get("area_floor_m2", 0)
-            nlo, nhi = max(floor, round(lo * 0.85, 2)), round(hi * 1.15, 2)
+            floor, ceil = r.get("area_floor_m2", lo), r.get("area_ceiling_m2", hi)
+            nlo, nhi = max(floor, round(lo * 0.85, 2)), min(ceil, round(hi * 1.15, 2))
             if (nlo, nhi) != (lo, hi):
                 return [{"op": "set", "room": r["id"], "field": "area_m2", "value": [nlo, nhi], "was": [lo, hi]}]
         if k == "min_side" and "min_side_mm" in r:
@@ -80,13 +89,37 @@ class DeterministicReviser:
         for p, _, it in cands:
             if p >= LOCKED:
                 continue
-            ops = self.relax_ops(brief, it)
-            if ops:
-                for o in ops:
-                    o["because"] = it["text"]
+            if not self.relax_ops(brief, it):
+                continue
+            items = [it] if self.mode == "single" else self.category(brief, state, it["kind"], p)
+            out = []
+            for x in items:
+                for o in self.relax_ops(brief, x):
+                    o["because"] = x["text"]
                     o["priority"] = p
-                return ops
+                    out.append(o)
+            return out
         return []
+
+    def category(self, brief: dict, state: dict, kind: str, p: int) -> list[dict]:
+        """Every relaxable item of the lowest-priority category in the conflict. Zones are rough guidance and give
+        brief-wide (every zone at once); sizes and daylight are room-specific, so only the conflict's own items give."""
+        scope = {**self.SCOPE, **brief.get("relax_scope", {})}.get(kind, "conflict")
+        if scope == "brief":
+            pool = [{"kind": kind, "room": r["id"], "text": f"{r['id']} {kind} (category relaxed with the conflict's)"}
+                    for r in brief["rooms"]]
+            for it in state["conflict"]:  # keep the conflict's own wording for its items
+                for x in pool:
+                    if x["room"] == it.get("room") and it.get("kind") == kind:
+                        x["text"] = it["text"]
+        else:
+            pool = list(state["conflict"])
+        seen, out = set(), []
+        for x in pool:
+            if x.get("kind") == kind and x.get("room") not in seen and prio(brief, x) == p and self.relax_ops(brief, x):
+                seen.add(x.get("room"))
+                out.append(x)
+        return out
 
 
 def apply(brief: dict, ops: list[dict]) -> dict:
@@ -156,10 +189,13 @@ def loop(brief: dict, out_dir: Path, iters: int, seconds: float, reviser) -> dic
             trace["iterations"].append(rec)
             trace["result"] = "stopped: topology"
             break
-        res = rf.step(brief, seconds, out_dir / f"it{it:02d}", hint=hint)
+        res = rf.step(brief, seconds, out_dir / f"it{it:02d}", hint=hint, rank=lambda mt, b=brief: prio(b, mt))
         rec.update(status=res["status"], solve_s=res["solve_s"])
         if "conflict" in res:
             rec["conflict"] = [c["text"] for c in res["conflict"]]
+            rec["conflict_minimal"] = res.get("conflict_minimal")
+            rec["conflict_s"] = res.get("conflict_s")
+            rec["conflict_unproved"] = res.get("conflict_unproved")
             ops = reviser.revise(brief, res)
             rec["actions"] = ops
             trace["iterations"].append(rec)
@@ -221,8 +257,11 @@ def render(trace: dict) -> str:
         L.append(f"## Iteration {r['iter']} (brief {r['brief']})")
         if r.get("status"):
             L.append(f"- solver: {r['status']} in {r['solve_s']} s")
+        if r.get("conflict"):
+            L.append(f"- conflict ({'proved minimal' if r.get('conflict_minimal') else 'NOT proved minimal'}, {r.get('conflict_s')} s):")
+        unp = set(r.get("conflict_unproved") or [])
         for c in r.get("conflict", []):
-            L.append(f"  - conflict: {c}")
+            L.append(f"  - {c}{' (not proved necessary)' if c in unp else ''}")
         if r.get("kernel"):
             k = r["kernel"]
             L.append(f"- kernel: {'PASS' if k['pass'] else 'not passing ' + ', '.join(k['failing'] or [])}")

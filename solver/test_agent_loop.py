@@ -28,7 +28,7 @@ CONFLICT = {"conflict": [
 
 
 def test_reviser_relaxes_lowest_priority_first_and_never_locked():
-    rv = al.DeterministicReviser()
+    rv = al.DeterministicReviser(mode="single")
     ops = rv.revise(BRIEF, CONFLICT)
     assert ops == [{"op": "remove", "room": "BED", "field": "zone", "why": "zones are rough guidance", "because": "BED zone", "priority": 1}], ops
     b = al.apply(BRIEF, ops)
@@ -42,6 +42,30 @@ def test_reviser_relaxes_lowest_priority_first_and_never_locked():
     b = al.apply(b, ops4)
     ops5 = rv.revise(b, CONFLICT)  # BED exhausted -> LIV light has no options -> nothing; the pin is locked
     assert ops5 == [], ops5
+
+
+BRIEF2 = {**BRIEF, "rooms": BRIEF["rooms"] + [
+    {"id": "KIT", "area_m2": [5, 12], "min_side_mm": 1800, "min_side_floor_mm": 1500, "zone": [0, 0, 5, 5]},
+    {"id": "BATH", "area_m2": [3.5, 7], "min_side_mm": 1500, "zone": [0, 0, 5, 5]}]}
+CONFLICT2 = {"conflict": CONFLICT["conflict"] + [{"text": "KIT min side", "kind": "min_side", "room": "KIT"}]}
+
+
+def test_category_reviser_relaxes_a_whole_category_per_step():
+    rv = al.DeterministicReviser()
+    ops = rv.revise(BRIEF2, CONFLICT2)  # zones give brief-wide: BED (in the conflict) and KIT, BATH (not)
+    assert [(o["op"], o["room"]) for o in ops] == [("remove", "BED"), ("remove", "KIT"), ("remove", "BATH")], ops
+    assert all(o["priority"] == 1 for o in ops) and ops[0]["because"] == "BED zone"
+    b = al.apply(BRIEF2, ops)
+    ops2 = rv.revise(b, CONFLICT2)  # widths give only for the conflict's rooms (BED, KIT), not LIV (not in the conflict)
+    assert {(o["room"], o["value"]) for o in ops2} == {("BED", 2400), ("KIT", 1500)}, ops2
+    b = al.apply(b, ops2)
+    b = al.apply(b, rv.revise(b, CONFLICT2))  # KIT at its floor; BED 2400 -> 2134
+    assert {r["id"]: r.get("min_side_mm") for r in b["rooms"]}["BED"] == 2134
+    ops4 = rv.revise(b, CONFLICT2)  # widths exhausted -> daylight; LIV light is priority 8 and has no options
+    assert [(o["room"], o["value"]) for o in ops4] == [("BED", ["rear", "east"])], ops4
+    b = al.apply(b, ops4)
+    assert rv.revise(b, CONFLICT2) == []  # the pin (10) stays locked
+    assert next(r for r in b["rooms"] if r["id"] == "LIV")["min_side_mm"] == 3000
 
 
 def test_kernel_travel_failure_becomes_a_necessary_cut_then_a_heuristic_tightening():

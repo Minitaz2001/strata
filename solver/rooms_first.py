@@ -15,7 +15,7 @@ Edges: front = y0, rear = y1, west = x0, east = x1. `light` lists the edges a ro
 The solver is not sound and does not need to be: it optimises cheap targets (areas near the middle of their range,
 little leftover), and the kernel certifies the result or says why not. Every requirement is a CP-SAT assumption
 literal, so an infeasible brief returns a MINIMAL set of requirements that cannot all hold (deletion-based MUS over the
-solver's sufficient assumptions), named in the brief's own words.
+solver's sufficient assumptions, with a time budget: labelled minimal or not-proved-minimal), named in the brief's own words.
 """
 from __future__ import annotations
 
@@ -53,6 +53,7 @@ class Model:
         self.req: list[tuple[str, object]] = []  # (requirement text, assumption literal)
         self.meta: list[dict] = []  # per requirement: {"kind": pin|zone|area|min_side|light|fill|link|exit|cut, "room"/"link"/"cut"}
         self.R: dict[str, dict] = {}
+        self.walls: dict = {}  # (a, b) -> [(side bool, "v"|"h", line, lo, hi)]
         self.build()
 
     def u(self, mm: float, up=True) -> int:
@@ -173,13 +174,16 @@ class Model:
         for ex in self.b.get("exits", []):
             L = self.lit(f"{ex['room']} has a {ex['door_mm']} mm exit door on the {ex['edge']}", kind="exit", room=ex["room"])
             self.edge_contact(ex["room"], [ex["edge"]], self.u(ex["door_mm"] + 2 * JAMB_MM), L)
-        # kernel-derived cuts: every corner of the room within max_mm (straight line, L-inf and L1/sqrt2 bounds) of the
-        # rectangle of SOME exit. Straight-line distance never exceeds travel, so with the limit the kernel must meet
-        # this is a necessary condition: it never removes a plan the kernel would pass ("basis": "necessary"); a
-        # tightened cut ("basis": "heuristic") may.
+        # kernel-derived cuts: every corner of the room within max_mm of SOME exit, twice: straight line to the exit
+        # room's rectangle (distance_cut) and along the link graph through the real shared walls (route_cut; off with
+        # "route": false). Both lengths never exceed travel, so with the limit the kernel must meet each is a
+        # necessary condition: it never removes a plan the kernel would pass ("basis": "necessary"); a tightened cut
+        # ("basis": "heuristic") may.
         for k, c in enumerate(self.b.get("cuts", [])):
             L = self.lit(f"cut {k}: {c['room']} within {c['max_mm']:.0f} mm of {'/'.join(c['exits'])} ({c['basis']})", kind="cut", cut=k, room=c["room"])
             self.distance_cut(c["room"], c["exits"], c["max_mm"], L)
+            if c.get("route", True):
+                self.route_cut(c["room"], c["exits"], c["max_mm"], L)
         # objective: areas near the middle of their ranges, little leftover
         dev = []
         for rid, R in self.R.items():
@@ -194,7 +198,8 @@ class Model:
     def distance_cut(self, rid, exits, max_mm, L):
         m, R = self.m, self.R[rid]["v"]
         lim = int(max_mm // self.q)
-        lim1 = int(max_mm * 1.4142135 // self.q)
+        # largest integer s with s <= sqrt(2) * max_mm / q, exactly (a truncated sqrt(2) could cut a passing plan)
+        lim1 = math.isqrt(int(2 * max_mm * max_mm // (self.q * self.q)))
         big = max(self.W, self.H)
         for cx, cy in ((R["x0"], R["y0"]), (R["x1"], R["y0"]), (R["x0"], R["y1"]), (R["x1"], R["y1"])):
             ors = []
@@ -209,6 +214,77 @@ class Model:
                 m.Add(dx <= lim).OnlyEnforceIf(b)
                 m.Add(dy <= lim).OnlyEnforceIf(b)
                 m.Add(dx + dy <= lim1).OnlyEnforceIf(b)
+                ors.append(b)
+            m.AddBoolOr(ors).OnlyEnforceIf(L)
+
+    def routes(self, rid, exits, cap=12):
+        """Simple paths in the link graph from rid to an exit room (not through another exit room)."""
+        adj: dict = {}
+        for lk in self.b.get("links", []):
+            adj.setdefault(lk["a"], []).append((lk["b"], lk))
+            adj.setdefault(lk["b"], []).append((lk["a"], lk))
+        out, ex = [], set(exits)
+
+        def dfs(node, path, lks):
+            if len(out) >= cap:
+                return
+            for nb, lk in adj.get(node, []):
+                if nb in path:
+                    continue
+                if nb in ex:
+                    out.append(lks + [(node, nb, lk)])
+                elif nb in self.R:
+                    dfs(nb, path + [nb], lks + [(node, nb, lk)])
+        if rid not in ex:
+            dfs(rid, [rid], [])
+        return out
+
+    def route_cut(self, rid, exits, max_mm, L):
+        """Necessary travel bound along the link graph: from every corner of rid, SOME route to an exit room has
+        crossing points on the real shared walls (inside the door opening for a door, anywhere on the shared
+        segment for an open link) whose polyline is within max_mm. Rooms are rectangles (convex), so the true walk
+        is such a polyline and its length is the true travel the kernel's sound lower bound measures; each leg here
+        is bounded below by max(|dx|, |dy|) and (|dx| + |dy|) / sqrt 2 (both <= Euclid), in 1/8-quantum units
+        rounded up, and the limit carries the snap slack (a real crossing point moves < 1/2 quantum to the grid,
+        so each leg changes < 1 quantum) - so the cut never removes a plan the kernel would pass."""
+        m, R = self.m, self.R[rid]["v"]
+        paths = self.routes(rid, exits)
+        if not paths:
+            return
+        S = 8
+        big = max(self.W, self.H)
+        for corner in ((R["x0"], R["y0"]), (R["x1"], R["y0"]), (R["x0"], R["y1"]), (R["x1"], R["y1"])):
+            ors = []
+            for path in paths:
+                b = m.NewBoolVar("")
+                pts = [corner]
+                for (u, w, lk) in path:
+                    key = (lk["a"], lk["b"])
+                    px, py = m.NewIntVar(0, self.W, ""), m.NewIntVar(0, self.H, "")
+                    for (s, o, line, lo, hi) in self.walls.get(key, []):
+                        along, across = (py, px) if o == "v" else (px, py)
+                        m.Add(across == line).OnlyEnforceIf([s, b])
+                        if lk.get("door_mm"):
+                            # the door is centred on the shared wall: |2 * along - (lo + hi)| <= w / q (+ rounding)
+                            wq = math.ceil(lk["door_mm"] / self.q) + 1
+                            m.Add(2 * along >= lo + hi - wq).OnlyEnforceIf([s, b])
+                            m.Add(2 * along <= lo + hi + wq).OnlyEnforceIf([s, b])
+                        else:
+                            m.Add(along >= lo).OnlyEnforceIf([s, b])
+                            m.Add(along <= hi).OnlyEnforceIf([s, b])
+                    pts.append((px, py))
+                legs = []
+                for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                    dx, dy = m.NewIntVar(0, big, ""), m.NewIntVar(0, big, "")
+                    m.AddAbsEquality(dx, ax - bx)
+                    m.AddAbsEquality(dy, ay - by)
+                    ln = m.NewIntVar(0, 4 * S * big, "")
+                    m.Add(ln >= S * dx)
+                    m.Add(ln >= S * dy)
+                    m.Add(10000 * ln >= 7071 * S * (dx + dy))  # 0.7071 < 1/sqrt 2: still a lower bound
+                    legs.append(ln)
+                slack = len(legs) * (S + 1)  # snap (< 1 quantum per leg) + rounding up (< 1/S per leg)
+                m.Add(sum(legs) <= int(max_mm * S // self.q) + slack).OnlyEnforceIf(b)
                 ors.append(b)
             m.AddBoolOr(ors).OnlyEnforceIf(L)
 
@@ -261,6 +337,8 @@ class Model:
             m.AddMaxEquality(bot, [lo_a, lo_b])
             m.Add(top - bot >= need).OnlyEnforceIf(s)
             sides[name] = s
+            # the shared wall when this side holds: vertical (x = line, y in [bot, top]) or horizontal
+            self.walls.setdefault((a, b), []).append((s, "v" if "west" in name else "h", eq_l, bot, top))
         m.AddBoolOr(list(sides.values())).OnlyEnforceIf(L)
         return sides
 
@@ -281,37 +359,79 @@ def solver(seconds: float) -> cp_model.CpSolver:
     return s
 
 
-def minimal_conflict(brief: dict, seconds: float, trial_seconds: float = 15.0, with_meta: bool = False):
-    """Deletion-based MUS: start from CP-SAT's sufficient assumptions, drop each requirement that is not needed."""
+def minimal_conflict(brief: dict, seconds: float, trial_seconds: float | None = None, with_meta: bool = False,
+                     budget_s: float = 30.0, info: dict | None = None, rank=None):
+    """Deletion-based MUS with core refinement, on ONE model whose assumptions are swapped per trial.
+
+    Start from CP-SAT's sufficient assumptions; for each requirement, re-solve with it left out (its literal unassumed,
+    so the solver is free to drop it). A trial proved INFEASIBLE drops the requirement AND shrinks the set to that
+    trial's own sufficient assumptions (clause-set refinement), so usually far fewer trials than requirements run.
+    A trial not decided within `trial_seconds` (default: 5x the first proof, clamped to [1, 5] s) keeps its
+    requirement; once `budget_s` is spent the remaining requirements are kept untested. Either way the set returned is
+    a real conflict; `info["minimal"]` says whether every requirement was proved necessary, and `info["unproved"]`
+    names the ones that were not. `rank(meta)` orders the tests (lowest first): pass the reviser's priority so the
+    requirements it may relax are proved necessary before the budget runs out on the locked ones.
+    """
     M = Model(brief)
+    t0 = time.time()
     s, st = M.solve(seconds)
+    first = time.time() - t0
+    info = info if info is not None else {}
+    info.update(minimal=False, trials=0, undecided=0)
     if st != cp_model.INFEASIBLE:
         return []
     by_var = {v.Index(): k for k, (_, v) in enumerate(M.req)}
-    core_idx = [by_var[i] for i in s.SufficientAssumptionsForInfeasibility() if i in by_var]
+    core = [by_var[i] for i in s.SufficientAssumptionsForInfeasibility() if i in by_var]
+    ts = trial_seconds if trial_seconds is not None else min(5.0, max(1.0, 5 * first))
     names = [t for t, _ in M.req]
-    i = 0
-    while i < len(core_idx):
-        trial = core_idx[:i] + core_idx[i + 1:]
-        M2 = Model(brief)
-        lits = [M2.req[j][1] for j in trial]
-        M2.m.ClearAssumptions()
-        M2.m.AddAssumptions(lits)
-        # requirements outside the trial are dropped: fix their literals false so they cannot help or hurt
-        for j, (_, v) in enumerate(M2.req):
-            if j not in trial:
-                M2.m.Add(v == 0)
-        # a trial that is not proved infeasible in time keeps its requirement: the set stays a valid conflict,
-        # possibly not minimal (reported as such)
-        s2 = solver(trial_seconds)
-        st2 = s2.Solve(M2.m)
+    proved: set[int] = set()  # requirements whose removal made the rest feasible (necessary)
+    t_start = time.time()
+    exhausted = False
+    chunk = 1
+    undecided: set[int] = set()
+
+    def trial_without(drop: set[int]):
+        M.m.ClearAssumptions()
+        M.m.AddAssumptions([M.req[k][1] for k in core if k not in drop])
+        s2 = solver(ts)
+        s2.parameters.stop_after_first_solution = True  # a trial asks "feasible?", not "how good?"
+        st2 = s2.Solve(M.m)
+        info["trials"] += 1
+        return s2, st2
+
+    # adaptive chunked deletion (QuickXplain-flavoured): try to drop a whole chunk of untested requirements; on
+    # INFEASIBLE drop them all (and refine to the trial's sufficient assumptions) and grow the chunk, otherwise halve
+    # it; a chunk of one that is feasible proves that requirement necessary
+    key = (lambda k: rank(M.meta[k])) if rank else (lambda k: 0)
+    while True:
+        untested = sorted((k for k in core if k not in proved), key=key)
+        if not untested:
+            break
+        if time.time() - t_start > budget_s:
+            exhausted = True
+            break
+        drop = set(untested[:chunk])
+        s2, st2 = trial_without(drop)
         if st2 == cp_model.INFEASIBLE:
-            core_idx = trial
+            rest = [k for k in core if k not in drop]
+            sub = {by_var[x] for x in s2.SufficientAssumptionsForInfeasibility() if x in by_var}
+            core = [k for k in rest if k in sub] if sub else rest
+            chunk = min(chunk * 2, 16)
+        elif chunk > 1:
+            chunk = max(1, chunk // 2)
         else:
-            i += 1
+            if st2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                proved.add(untested[0])
+            else:  # undecided in time: kept, the set stays a conflict but minimality is not proved
+                info["undecided"] += 1
+                proved.add(untested[0])
+                undecided.add(untested[0])
+    info["minimal"] = not exhausted and not info["undecided"]
+    info["unproved"] = [names[k] for k in core if k not in proved or k in undecided]
+    info["trial_s"] = ts
     if with_meta:
-        return [(names[j], M.meta[j]) for j in core_idx]
-    return [names[j] for j in core_idx]
+        return [(names[j], M.meta[j]) for j in core]
+    return [names[j] for j in core]
 
 
 def to_building(brief: dict, M: Model, s: cp_model.CpSolver) -> tuple[dict, dict]:
@@ -439,7 +559,8 @@ def run_kernel(doc: dict, path: Path) -> dict:
     return json.loads(r.stdout)
 
 
-def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, certificates: bool = False) -> dict:
+def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, certificates: bool = False, rank=None,
+         mus_budget_s: float = 30.0) -> dict:
     """One proposal: solve, and either explain infeasibility or hand the plan to the kernel."""
     workdir.mkdir(parents=True, exist_ok=True)
     t = time.time()
@@ -450,8 +571,13 @@ def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, c
     res = {"status": s.StatusName(st), "solve_s": round(time.time() - t, 2), "requirements": len(M.req)}
     if st == cp_model.INFEASIBLE:
         t2 = time.time()
-        res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(brief, seconds, with_meta=True)]
+        info: dict = {}
+        res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(brief, seconds, with_meta=True, info=info,
+                                                                                       rank=rank, budget_s=mus_budget_s)]
         res["conflict_s"] = round(time.time() - t2, 2)
+        res["conflict_minimal"] = info["minimal"]
+        res["conflict_trials"] = info["trials"]
+        res["conflict_unproved"] = info["unproved"]
     elif st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         doc, rect = to_building(brief, M, s)
         doc["certificates"] = certificates

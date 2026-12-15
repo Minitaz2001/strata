@@ -15,9 +15,12 @@ python solver/rooms_first.py solver/briefs/walkup_floor_B.json --time 180
   plan the kernel passes in 180 s.
 - **Output**: `building/1` with the vertex bookkeeping done (T-junctions and door endpoints in both rooms' loops), the
   kernel's verdict and certificates, an SVG plan.
-- **Infeasible briefs** return a minimal set of the brief's own requirements that cannot all hold (CP-SAT sufficient
-  assumptions, then deletion-based minimisation with 15 s per trial; an unproved trial keeps its requirement, so the
-  set is always a real conflict, possibly not minimal).
+- **Infeasible briefs** return a conflicting set of the brief's own requirements (CP-SAT sufficient assumptions, then
+  adaptive chunked deletion on one model with swapped assumptions: drop a chunk, grow it while the rest stays
+  infeasible and refine to that trial's own core, halve it otherwise; trials stop at the first solution, 1-5 s each,
+  30 s budget, lowest-priority requirements tested first). An undecided trial or a spent budget keeps the
+  requirement, so the set is always a real conflict; it is labelled *proved minimal* or *not proved minimal*, with the
+  untested requirements named.
 
 Walk-up typical floor (25 ft x 100 ft, two pinned stairs, corridor, two one-bedroom units):
 
@@ -29,3 +32,25 @@ Walk-up typical floor (25 ft x 100 ft, two pinned stairs, corridor, two one-bedr
 Known v0 limits: leftover space ends up in filler rooms (a 21 m2 void in the B plan: the solve stops at the time limit
 before the objective drains it); rectangles only; one storey per solve; single-storey briefs at z = 0 are "first story"
 for IBC 1006.3.4; the solver is not sound and does not need to be, the kernel is.
+
+## Agent loop
+
+```
+python solver/agent_loop.py solver/briefs/loop_A.json --time 60 --iters 12   # trace in solver/out/loop_loop_A/trace.md
+python solver/test_agent_loop.py                                              # decision logic only, < 1 s
+python solver/e2e_loop.py                                                     # both loop briefs end to end, ~12 min
+```
+
+- **Reviser** (deterministic, `mode="category"`): relaxes every relaxable item of the lowest-priority category in the
+  conflict in one step. Zones give brief-wide (rough guidance); widths, areas and daylight give only for the
+  conflict's rooms. Priority >= 9 is locked; areas widen only toward the author's `area_floor_m2` /
+  `area_ceiling_m2` (a side without one stays put), widths only to `min_side_floor_mm`, daylight only to
+  `light_options`. `mode="single"` relaxes one item (the v0 behaviour).
+- **Travel cuts** (`basis: necessary`): every corner of the failing room within the kernel's pass limit of an exit,
+  both in a straight line and along the link graph through the real shared walls (route cut: door openings for doors,
+  the shared segment for open links; legs bounded below by L-inf and L1/sqrt 2 with explicit grid-snap slack). Both
+  are lower bounds on true travel, which the kernel's sound bound measures, so neither removes a passing plan. A room
+  that still fails gets the heuristic tightening (labelled).
+- **e2e** (`e2e_loop.py`, 60 s solves): loop_A PASS certified in 7 iterations / ~260 s (widths -> floors, bedrooms take
+  east light); loop_T PASS certified in 7 iterations / ~430 s (necessary cuts, then heuristic tightenings to close the
+  gap between the sound bound and the kernel's anchored model).
