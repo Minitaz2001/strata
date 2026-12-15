@@ -25,8 +25,10 @@ Revit: [`docs/V1.md`](docs/V1.md).
 
 BIMCraft's core is vendored in [`bim/`](bim/VENDOR.md); a BIMCraft model compiles to `building/1` natively
 (`bim/crates/strata-bim`), the kernel gates BIMCraft Central's commits (`STRATA_GATE`), and the rooms-first solver hands
-its plans to BIMCraft as walls, doors and stairs. Design: [`docs/S9.md`](docs/S9.md). The whole system, its soundness
-argument and its limits: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) ([PDF](docs/WHITEPAPER.pdf)).
+its plans to BIMCraft as walls, doors and stairs. Design: [`docs/S9.md`](docs/S9.md). The whole system, its maths, soundness
+argument and limits: the technical report [`docs/paper/strata_report.pdf`](docs/paper/strata_report.pdf) (Typst source
+and figure pipeline in `docs/paper`; renders by Sculta + Jolteon from the project's own models); a short overview in
+[`docs/WHITEPAPER.md`](docs/WHITEPAPER.md).
 
 ## Why
 

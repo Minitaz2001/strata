@@ -1,0 +1,5 @@
+ground = plane(300) | mat("ground", base=(0.58, 0.57, 0.55), rough=0.95)
+hero = import("stack.glb", as="hero")
+rig = env("arch_overcast", ev=-1.5, rot=30) + sun_light("sun", az=135, el=50, lux=14000, angle=1.5)
+cam = camera(fov=20) | frame(hero, fill=0.94, az=-52, el=32)
+render(engine="pt", res=(2000, 1400), spp=96, tone="agx", denoise="atrous", ev=-0.7, strict=true)

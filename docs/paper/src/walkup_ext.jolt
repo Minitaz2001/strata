@@ -1,0 +1,5 @@
+ground = plane(400) | mat("ground", base=(0.55, 0.55, 0.53), rough=0.95)
+bldg = import("walkup.glb", as="bldg") | hero(false)
+rig = env("clear_day_sky", ev=-2.4, rot=20) + sun_light("sun", az=125, el=38, lux=9000, angle=0.8)
+cam = camera(fov=22) | frame(bldg, fill=0.86, az=-58, el=24)
+render(engine="pt", res=(600, 420), spp=8, tone="agx", denoise="atrous", strict=true)

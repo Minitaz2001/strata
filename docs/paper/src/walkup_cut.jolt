@@ -1,0 +1,5 @@
+ground = plane(400) | mat("ground", base=(0.46, 0.47, 0.48), rough=0.95)
+bldg = import("walkup_cut.glb", as="bldg") | hero(false)
+rig = env("arch_overcast", ev=-2.2, rot=20) + sun_light("sun", az=120, el=55, lux=9000, angle=1.2)
+cam = camera(fov=20) | frame(bldg, fill=0.94, az=-62, el=58)
+render(engine="pt", res=(2000, 1400), spp=96, tone="agx", denoise="atrous", strict=true)

@@ -8,3 +8,4 @@ node_modules/
 scratch/
 solver/out/
 /bim/target/
+/docs/paper/src/*.glb
