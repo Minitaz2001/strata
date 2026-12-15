@@ -33,8 +33,8 @@ fn scissor_doc(tag: bool, widths: bool) -> V {
             "rooms":[{"id":"Floor","loop":["o0","o1","s0","da","db","sm","dc","dd","o2","o3"],"occupancy":"B","load_factor_ft2":150},sa,sb],
             "doors":[w(json!({"id":"fa","a":"da","b":"db","height":2100,"rooms":["Floor","SA"]})),
                      w(json!({"id":"fb","a":"dc","b":"dd","height":2100,"rooms":["Floor","SB"]})),
-                     {"id":"xA","a":"xa","b":"xb","height":2100,"rooms":["SA","OUT"],"exit":{"kind":"public_way"}},
-                     {"id":"xB","a":"xc","b":"xd","height":2100,"rooms":["SB","OUT"],"exit":{"kind":"public_way"}}]}]})
+                     w(json!({"id":"xA","a":"xa","b":"xb","height":2100,"rooms":["SA","OUT"],"exit":{"kind":"public_way"}})),
+                     w(json!({"id":"xB","a":"xc","b":"xd","height":2100,"rooms":["SB","OUT"],"exit":{"kind":"public_way"}}))]}]})
 }
 
 #[test]
@@ -47,11 +47,14 @@ fn ce4_untagged_adjacent_enclosures_warn_and_count_twice() {
 
 #[test]
 fn ce4_scissor_group_counts_as_one_exit_stairway() {
-    let out = compile(&scissor_doc(true, true), false).unwrap();
+    // require two exits explicitly: under IBC 2021 1006.3.4 this small first-story B space could have one
+    let mut d = scissor_doc(true, true);
+    d["code"]["limits"]["min_exits_per_storey"] = json!(2);
+    let out = compile(&d, false).unwrap();
     let l1 = storey(&out, "L1");
     assert_eq!(l1["exits"].as_array().unwrap().len(), 1, "{}", l1["exits"]);
     assert_eq!(out["ibc"]["enclosure_stacks"].as_array().unwrap().len(), 1);
-    // 33 occupants need two exits (Table 1006.3.3); one scissor stair is not two
+    // two exits required; one scissor stair is not two
     assert_eq!(l1["predicates"]["exits"], "fail");
     assert!(!out["ibc"]["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("POSSIBLE_SCISSOR_PAIR")));
 }

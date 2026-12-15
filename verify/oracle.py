@@ -564,6 +564,31 @@ def main():
         assert comps and set(comps) <= gids, set(comps) - gids
     print(f"OK 15: IFC4 -> building/1 -> verified certificates -> gate BLOCKED {gate['blocked_codes']} -> {n_topics} BCF topics, {len(set(comps))} component GUIDs all in the IFC")
 
+    # 16. S6 acceptance: the e2e architect's walk-up (BIMCraft, 2026-12-15) and five revisions made as edits of the
+    #     same project (GUIDs persist): the gate got 1/5 right before the S6 kernel/bridge fixes
+    import zipfile
+    expect = {"s1door": (False, set()), "narrow": (True, {"CAPACITY"}), "nopwdoor": (True, {"LOST_EXIT"}),
+              "combine": (False, set()), "rename": (False, set())}
+    with tempfile.TemporaryDirectory() as td:
+        with zipfile.ZipFile(ROOT / "fixtures" / "ifc" / "walkup_e2e.zip") as zf:
+            zf.extractall(td)
+        tdp = Path(td)
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "strata_check.py"), str(tdp / "it3.ifc"), "--sprinklered",
+                            "--certificates", "--out-dir", str(tdp / "base")], capture_output=True, text=True)
+        rep = (tdp / "base" / "report.md").read_text(encoding="utf-8")
+        assert "Certificates: **verified**" in rep, rep[:2000]
+        got = {}
+        for name, (blocked, codes) in expect.items():
+            args = [sys.executable, str(ROOT / "tools" / "strata_check.py"), str(tdp / f"e_{name}.ifc"), "--base", str(tdp / "it3.ifc"),
+                    "--sprinklered", "--out-dir", str(tdp / name)] + (["--certificates"] if name == "nopwdoor" else [])
+            subprocess.run(args, capture_output=True, text=True)
+            g = json.loads((tdp / name / "gate.json").read_text(encoding="utf-8"))
+            got[name] = g["issue_gate_blocked"]
+            assert g["issue_gate_blocked"] == blocked and codes <= set(g["blocked_codes"]), (name, g["blocked_codes"], g.get("advisory_codes"))
+            if name == "nopwdoor":
+                assert "Certificates: **verified**" in (tdp / name / "report.md").read_text(encoding="utf-8")
+    print(f"OK 16: e2e walk-up revisions gate 5/5 (was 1/5): {got}; certificates verified on base and nopwdoor")
+
 
 def virtual_boundaries(raw):
     """Shared open-plan boundaries per storey (L0.5 throat anchors lie anywhere on them)."""

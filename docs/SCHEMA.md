@@ -1,4 +1,4 @@
-# Strata Schema Reference (1.0)
+# Strata Schema Reference (1.1)
 
 All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers match `[A-Za-z0-9_.-]{1,64}` and cannot be `"OUT"`.
 
@@ -52,6 +52,9 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 | `load_factor` / `load_factor_m2` | `number` (opt) | IBC 1004.5 area per occupant in m² (`> 0`). Parsed from its shortest decimal representation as an exact rational. |
 | `load_factor_ft2` | `number` (opt) | IBC 1004.5 area per occupant in ft² (`> 0`). Converted exactly via `1 ft² = 0.09290304 m²`. Mutually exclusive with `load_factor`. |
 | `corridor` | `bool` (opt) | Marks the room as a corridor for IBC 1020.5 dead-end pocket checks. |
+| `name` | `string` (opt) | Display name (any text). `id` is the identity: the revision gate keys on `id`, so renaming a room is a `name` change, never a geometry change. The IFC bridge uses the IfcSpace GlobalId as `id`. |
+| `exit_passageway` | `bool` (opt) | Rated exit passageway (IBC 1024): part of an exit, never exit access, never occupiable. Stairs discharging through it are direct exits; it never merges two stairs into one exit; a door from exit access into it is an exit. |
+| `exit_discharge_area` | `bool` (opt) | Exit-access room on the level of exit discharge that the designer **asserts** meets IBC 2021 1028.2 Exception 1/2. Stairs discharging through it count as exits, but only up to half the required number. |
 
 ### `storeys[].doors[]`
 
@@ -104,7 +107,11 @@ Presence of `code` OR any IBC room/door tag activates the `ibc` output block.
 }
 ```
 
-Unknown keys inside `code`, `code.limits`, or `code.separations[]` are rejected (`UNKNOWN_CODE_FIELD`, `UNKNOWN_LIMIT <key>`, `UNKNOWN_SEPARATION_FIELD <key>`). Limits are user-supplied; no jurisdictional code table value is silently assumed except IBC 2021 Table 1006.3.3 minimum exits by storey occupant load (`1-500: 2`, `501-1000: 3`, `>1000: 4`) when `min_exits_per_storey` is omitted and occupant load is known.
+Unknown keys inside `code`, `code.limits`, or `code.separations[]` are rejected (`UNKNOWN_CODE_FIELD`, `UNKNOWN_LIMIT <key>`, `UNKNOWN_SEPARATION_FIELD <key>`).
+
+**Limits (1.1).** With a `code` block, limits come per room from [`data/ibc2021.json`](../data/ibc2021.json) by the room's `occupancy` group (Tables 1017.2 travel, 1006.2.1 common path and single-exit spaces, 1006.3.3 / 1006.3.4 exits per story, 1020.5 dead ends): numbers with their sources, nothing in Rust. A scalar in `code.limits` overrides the table for every room; `"tables": false` turns the tables off. With `sprinklered` unknown, a room passes only within the unsprinklered limit and fails only beyond the sprinklered one (else `undecided`). `min_exits_per_storey` may be a number or `{"default": n, "<storey id>": n}`.
+
+**Single exits.** A room qualifying under Table 1006.2.1 (group, occupant load, common path) needs one accessible exit; a story qualifying under Table 1006.3.4(1)/(2) needs one exit. Qualification uses the model's travel (an upper bound), so it is never granted on an optimistic distance.
 
 ### Opt-in top-level flags
 
@@ -119,9 +126,11 @@ All flags leave every other output key byte-identical when omitted or `false`.
 ## 2. Output: `ibc/1` (inside `out.ibc`)
 
 - `exit_enclosures`: list of room ids tagged `exit_enclosure: true`.
-- `enclosure_stacks[]`: connected components of exit-enclosure rooms joined by stairs or enclosure-to-enclosure doors, with `discharges_to_public_way`, `discharge_doors`, and `stair_clear_width_mm`.
+- `enclosure_stacks[]`: stair enclosures joined by stairs, stair-to-stair doors or a `scissor_group` (exit passageways never merge stairs), with `discharge`: `direct` (enclosures / passageways to an asserted exit door), `exception_asserted` / `exception` (through exit-access rooms on the level of exit discharge, IBC 1028.2, asserted or not), `untyped` (only through exterior doors without an `exit` tag) or `none`. A stair never discharges through another storey's exit access (1.1; L0.8 let a stair reach the street through a corridor upstairs and the other stair).
 - `storeys[]`: per storey:
-  - `exits[]`: distinct exits serving the storey (either an `exit_enclosure` stack discharging to a public way without re-entering the storey's exit-access area, or a discharging exterior door). Each stack counts as **one** exit regardless of how many doors open into it.
+  - `exits[]`: distinct exits serving the storey (either an `exit_enclosure` stack discharging to a public way without re-entering the storey's exit-access area, or a discharging exterior door). Each stack counts as **one** exit regardless of how many doors open into it. Each carries `discharge_doors[]`: the exterior doors of its discharge route, width-checked against `min_exit_door_clear_width_mm` (`on: discharge`) and capping its capacity (1005.4, 1028.3).
+  - `predicates.exits`: direct exits count; exception discharges count up to half the required number (floor to pass, ceil to fail, so one required exit through a lobby is `undecided`); untyped exterior doors are only possible exits. `exits_by_discharge`, `single_exit_story`, `rooms_without_required_exits`, `rooms_single_exit_undecided`, `story_above_grade`, `dead_end_limit_m` explain the verdict.
+  - Stair capacity needs every stair of the stack to carry `clear_width_mm`; otherwise `CLEAR_WIDTH_UNKNOWN` lists `stair:<stack>` and capacity is `undecided`.
   - `exit_count`, `required_exits`, `required_exits_source`, `min_exits_accessible`, `occupant_load`, `occupant_load_complete`.
   - `max_exit_access_travel_m`, `max_exit_access_travel_lb_m`, `max_common_path_m`, `max_dead_end_m`, `dead_end_pockets[]`, `eps_bound_m`, `certified_continuous_travel_m` (when `"certificates": true` is active).
   - Travel semantics (L0.9, audit CE1): `max_exit_access_travel_m` is the **anchored model** (doors crossed at their midpoint, open-plan boundaries at lattice anchors) and is an upper bound on true travel at the sampled points. `max_exit_access_travel_lb_m` is a **sound lower bound** on true travel (straight-line relaxation over 50 mm portal pieces; exact for convex rooms up to the pitch, conservative for non-convex rooms and clearance > 0). `predicates.travel` passes on the model, fails only when the sound bound exceeds the limit, and is `undecided` between. `certified_continuous_travel_m` = `[max sound_lb lo, max continuous hi]`, a bracket on the true sup.
@@ -130,7 +139,13 @@ All flags leave every other output key byte-identical when omitted or `false`.
   - `unreachable`, `through_tenancy`, `non_exit_exterior_doors`, `enclosure_doors_not_exits`.
   - `predicates`: `{exits, remoteness, travel, common_path, dead_end, capacity, tenancy}`, each `"pass" | "fail" | "undecided" | "na"`.
 - `rooms[]`: per occupiable room: `exit_access_travel_m`, `nearest_exit`, `exits_accessible`, `two_way`, `common_path_m`, `occupant_load`, `unrestricted_travel_m` (when tenancy tags are present).
+- `rooms[]` also carry `occupancy_group`, `limits` (`travel_m` / `common_path_m` as `[pass, fail]`, `source`) and per-room `travel` / `common_path` verdicts; the storey predicate is the worst room.
+- `coverage` (1.1): `evaluated` and `not_evaluated` IBC sections and the `assumptions` the verdict rests on (sprinklers, limit source, untyped exterior doors, rooms without load factors). A PASS means the evaluated list passed, nothing more.
 - `pass`, `failing_codes[]`, `warnings[]`, `interpretation`.
+
+### Top-level `diagnostics[]` (1.1)
+
+Input problems that skip one element instead of aborting the compile: `DOOR_SPANS_OTHER_ROOMS` (the opening runs along a wall between other rooms, often a jamb over a junction), `DOOR_OVERLAPS_DOOR`, `DOOR_NOT_ON_A_WALL`, each with `door`, `storey`, `at`, `message`. When any are present `ibc.pass` is `false` and `ibc.incomplete_input` is `true`.
 
 ---
 

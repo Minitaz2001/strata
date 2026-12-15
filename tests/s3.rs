@@ -218,7 +218,19 @@ fn ibc_exit_access_stops_at_the_enclosure_door_and_the_ground_stair_is_not_an_l1
     assert_eq!(l1["exits"][0]["id"], "PW:L1_Street");
     assert_eq!(l1["enclosure_doors_not_exits"][0]["door"], "L1_DS");
     close(room_of(&out, "L1_Lobby")["exit_access_travel_m"].as_f64().unwrap(), (78_250_000f64).sqrt() / 1000.0);
-    assert_eq!(ib["pass"], true, "{}", ib["failing_codes"]);
+    // L0.9 (audit e2e #1): the stair reaches the street only through the L1 lobby (exit access), which IBC 2021 1028.2
+    // allows for at most 50 % of the required exits: with one required exit that is ambiguous, so L2 is undecided
+    assert_eq!(ib["enclosure_stacks"][0]["discharge"], "exception");
+    assert_eq!(l2["predicates"]["exits"], "undecided");
+    assert!(ib["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("DISCHARGE_THROUGH_EXIT_ACCESS")));
+    // give the stair its own street door and it is a direct exit: everything passes
+    let mut d = stair_doc();
+    d["vertices"]["sd0"] = json!([8500, 0]);
+    d["vertices"]["sd1"] = json!([9500, 0]);
+    d["storeys"][0]["doors"].as_array_mut().unwrap().push(json!({"id": "L1_StairStreet", "a": "sd0", "b": "sd1", "height": 2100, "rooms": ["L1_Stair", "OUT"], "exit": {"kind": "public_way"}}));
+    let out2 = compile(&d, false).unwrap();
+    assert_eq!(out2["ibc"]["enclosure_stacks"][0]["discharge"], "direct");
+    assert_eq!(out2["ibc"]["pass"], true, "{}", out2["ibc"]["failing_codes"]);
 }
 
 /// One storey: corridor 20 x 2 m with public-way doors at both ends and an office off it.

@@ -98,6 +98,9 @@ def topics_from(out: dict, ids: dict, gate: dict | None, doc: dict) -> list[dict
         toks = w.replace("[", " ").replace("]", " ").replace(",", " ").split()
         t.append({"type": "Info", "title": w.split(" ")[0], "desc": w,
                   "rooms": [x for x in toks if x in rooms], "doors": [x for x in toks if x in doors]})
+    for dg in out.get("diagnostics", []):
+        t.append({"type": "Issue", "title": f"{dg.get('code')}: {dg.get('door', '')}", "desc": f"{dg.get('message', '')} (at {dg.get('at')}, storey {dg.get('storey')}); this element was skipped, the rest was checked",
+                  "rooms": [r for r in dg.get("found_rooms", []) if r in rooms], "doors": [dg["door"]] if dg.get("door") in doors else []})
     if gate is not None:
         for c in gate.get("blocked_codes", []):
             t.append({"type": "Issue", "title": f"GATE BLOCKED: {c}", "desc": f"The change from the base revision regresses {c}; see the diff report.", "rooms": [], "doors": []})
@@ -154,6 +157,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base", help="the previous revision's IFC: diff it and run the issue gate")
     ap.add_argument("--code", choices=["ibc2021"], default="ibc2021")
     ap.add_argument("--sprinklered", action="store_true")
+    ap.add_argument("--unsprinklered", action="store_true")
     ap.add_argument("--exits", choices=["fireexit", "exterior"])
     ap.add_argument("--clearance", type=int, default=0)
     ap.add_argument("--certificates", action="store_true")
@@ -200,7 +204,13 @@ def main(argv: list[str]) -> int:
         pr = s.get("predicates", {})
         lines.append(f"| {s['storey']} | {s.get('exit_count')}/{s.get('required_exits')} | {s.get('max_exit_access_travel_lb_m')} / {s.get('max_exit_access_travel_m')} | {s.get('max_common_path_m')} | "
                      + " | ".join(pr.get(p, "") for p in PRED_CODE) + " |")
-    lines += ["", f"{len(topics)} BCF topics in `issues.bcf`.", "", "## Conversion notes", ""] + [f"- {n}" for n in meta["notes"]]
+    cov = ibc.get("coverage") or {}
+    lines += ["", f"{len(topics)} BCF topics in `issues.bcf`.", ""]
+    if cov:
+        lines += ["## What this result covers", "", "Evaluated: " + "; ".join(cov.get("evaluated", [])), "",
+                  "**Not evaluated** (a PASS says nothing about these): " + "; ".join(cov.get("not_evaluated", [])), "",
+                  "Assumptions: " + json.dumps(cov.get("assumptions", {})), ""]
+    lines += ["## Conversion notes", ""] + [f"- {n}" for n in meta["notes"]]
     (od / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines[:4 + (3 if gate else 0)]))
     print(f"-> {od / 'report.md'}, {od / 'issues.bcf'} ({len(topics)} topics)")

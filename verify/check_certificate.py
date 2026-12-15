@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import math
 import sys
 from fractions import Fraction
@@ -1581,7 +1582,7 @@ def _cross_check_certificate_against_input(
                     )
                 else:
                     # In ibc_exit_access, exits can be exterior discharging doors OR doors into exit_enclosure
-                    enclosures = {r["id"] for st in raw["storeys"] for r in st["rooms"] if r.get("exit_enclosure")}
+                    enclosures = {r["id"] for st in raw["storeys"] for r in st["rooms"] if r.get("exit_enclosure") or r.get("exit_passageway")}
                     matched = any(
                         rn in p["rooms"]
                         and ("OUT" in p["rooms"] or any(rm in enclosures for rm in p["rooms"]))
@@ -1684,6 +1685,53 @@ def _verify_ibc_against_input(doc: dict[str, Any], raw: dict[str, Any]) -> tuple
     for g, rooms in scissor.items():
         if len({stack_of.get(rm, ("missing", rm)) for rm in rooms}) > 1:
             return False, f"ibc scissor_group {g} split across exit stacks (IBC 1007.1.1 counts it as one exit)"
+
+    # L0.9 independent re-derivations (verify/ibc_rules.py, written apart from the Rust kernel)
+    import ibc_rules
+
+    order = [r["id"] for st in raw["storeys"] for r in st["rooms"]]
+    idx = {rid: i for i, rid in enumerate(order)}
+    z_of = {st["id"]: st.get("z_mm", 0) for st in raw["storeys"]}
+    rooms_l = []
+    for st in raw["storeys"]:
+        for r in st["rooms"]:
+            role = "passageway" if r.get("exit_passageway") else "enclosure" if r.get("exit_enclosure") else "discharge_area" if r.get("exit_discharge_area") else "access"
+            rooms_l.append({"storey": z_of[st["id"]], "role": role})
+    idoors, exterior = [], []
+    for st in raw["storeys"]:
+        for d in st.get("doors", []):
+            a_, b_ = d["rooms"]
+            if "OUT" in (a_, b_):
+                rm = a_ if b_ == "OUT" else b_
+                ex = d.get("exit")
+                if ex is None:
+                    exterior.append((idx[rm], "untyped"))
+                elif ex.get("kind") == "public_way" or ex.get("discharge_to_public_way") is True:
+                    exterior.append((idx[rm], "exit"))
+            else:
+                idoors.append((idx[a_], idx[b_]))
+    for vp in [p for st in raw["storeys"] for p in st.get("virtual", [])]:
+        idoors.append((idx[vp[0]], idx[vp[1]]))
+    stairs_l = [(idx[s_["rooms"][0]], idx[s_["rooms"][1]]) for s_ in raw.get("stairs", [])]
+    stacks_k = ibc.get("enclosure_stacks", [])
+    if stacks_k and "discharge" in stacks_k[0]:
+        cls = ibc_rules.discharge_class(rooms_l, idoors, stairs_l, exterior, [[idx[rm] for rm in stk["rooms"]] for stk in stacks_k])
+        for stk, c in zip(stacks_k, cls):
+            if stk["discharge"] != c:
+                return False, f"ibc stack {stk['id']} discharge {stk['discharge']!r} != independent {c!r} (IBC 1028.2)"
+    code_raw = raw.get("code") or {}
+    if code_raw and code_raw.get("tables", True) is not False and isinstance(code_raw.get("sprinklered"), bool):
+        data = json.loads((Path(__file__).resolve().parents[1] / "data" / "ibc2021.json").read_text(encoding="utf-8"))
+        for rj in ibc.get("rooms", []):
+            lim_j = rj.get("limits") or {}
+            if rj.get("occupancy_group") is None or lim_j.get("source", "").startswith("code.limits") or rj.get("occupant_load") is None:
+                continue
+            exp = ibc_rules.room_limits(rj["occupancy_group"], code_raw["sprinklered"], rj["occupant_load"], data)
+            for key, kk in (("travel_m", "travel_mm"), ("common_path_m", "common_path_mm")):
+                want = -1.0 if exp[kk] is None else exp[kk] / 1000.0
+                got = lim_j.get(key)
+                if got is not None and any(abs(g - want) > 1e-9 for g in got):
+                    return False, f"ibc room {rj['room']} {key} limits {got} != table {want}"
     door_widths: dict[str, int] = {}
     door_pts: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
     for st in raw["storeys"]:
@@ -1721,7 +1769,7 @@ def _verify_ibc_against_input(doc: dict[str, Any], raw: dict[str, Any]) -> tuple
             return False, f"ibc storey {sid} remoteness ok mismatch"
         # Recompute diagonal D^2 directly from input non-enclosure room outer vertices
         st_raw = next(s for s in raw["storeys"] if s["id"] == sid)
-        area_pts = [(int(verts[k][0]), int(verts[k][1])) for r in st_raw["rooms"] if not r.get("exit_enclosure") for k in r["loop"]]
+        area_pts = [(int(verts[k][0]), int(verts[k][1])) for r in st_raw["rooms"] if not (r.get("exit_enclosure") or r.get("exit_passageway")) for k in r["loop"]]
         exp_d2 = max(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 for i, a in enumerate(area_pts) for b in area_pts[i + 1 :]), default=0)
         if exp_d2 != d2:
             return False, f"ibc storey {sid} diagonal_sq_mm2 {d2} != {exp_d2}"

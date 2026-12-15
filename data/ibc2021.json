@@ -1,0 +1,72 @@
+{
+ "code": "IBC2021",
+ "note": "Numeric values only, with the section they come from. Lengths in mm (1 ft = 304.8 mm). 'checked' rows were compared with the published IBC 2021 Chapter 10 text on 2026-12-15; 'unchecked' rows are from memory and must be verified before relying on them. Local amendments (e.g. NYC) override this file.",
+ "groups": ["A", "B", "E", "F-1", "F-2", "H-1", "H-2", "H-3", "H-4", "H-5", "I-1", "I-2", "I-3", "I-4", "M", "R-1", "R-2", "R-3", "R-4", "S-1", "S-2", "U"],
+ "exits_by_story_load": {
+  "source": "Table 1006.3.3", "status": "checked",
+  "rows": [[500, 2], [1000, 3], [null, 4]]
+ },
+ "single_exit_space": {
+  "source": "Table 1006.2.1", "status": "checked",
+  "comment": "max occupant load of the space; max common path (mm) unsprinklered with OL<=30 / OL>30, and sprinklered (null = not permitted)",
+  "rows": [
+   {"groups": ["A", "E", "M"], "max_ol": 49, "cp_unspr_le30": 22860, "cp_unspr_gt30": 22860, "cp_spr": 22860},
+   {"groups": ["B"], "max_ol": 49, "cp_unspr_le30": 30480, "cp_unspr_gt30": 22860, "cp_spr": 30480},
+   {"groups": ["F-1", "F-2"], "max_ol": 49, "cp_unspr_le30": 22860, "cp_unspr_gt30": 22860, "cp_spr": 30480},
+   {"groups": ["H-1", "H-2", "H-3"], "max_ol": 3, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 7620},
+   {"groups": ["H-4", "H-5"], "max_ol": 10, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 22860},
+   {"groups": ["I-1", "I-2", "I-4"], "max_ol": 10, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 22860},
+   {"groups": ["I-3"], "max_ol": 10, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 30480},
+   {"groups": ["R-1"], "max_ol": 10, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 22860},
+   {"groups": ["R-2", "R-3", "R-4"], "max_ol": 20, "cp_unspr_le30": null, "cp_unspr_gt30": null, "cp_spr": 38100},
+   {"groups": ["S-1", "S-2"], "max_ol": 29, "cp_unspr_le30": 30480, "cp_unspr_gt30": 22860, "cp_spr": 30480},
+   {"groups": ["U"], "max_ol": 49, "cp_unspr_le30": 30480, "cp_unspr_gt30": 22860, "cp_spr": 22860}
+  ]
+ },
+ "single_exit_story_r2": {
+  "source": "Table 1006.3.4(1)", "status": "checked",
+  "comment": "R-2 dwelling units; story counted above grade plane (1 = first story); sprinklered + emergency escape openings required by footnote a",
+  "max_story": 3, "max_dwelling_units": 4, "max_travel": 38100, "requires_sprinklers": true
+ },
+ "single_exit_story_other": {
+  "source": "Table 1006.3.4(2)", "status": "checked",
+  "rows": [
+   {"story": 1, "groups": ["A", "B", "E", "F-1", "F-2", "M", "U"], "max_ol": 49, "max_travel": 22860},
+   {"story": 1, "groups": ["H-2", "H-3"], "max_ol": 3, "max_travel": 7620},
+   {"story": 1, "groups": ["H-4", "H-5", "I-1", "I-2", "I-3", "I-4", "R-1", "R-2"], "max_ol": 10, "max_travel": 22860},
+   {"story": 1, "groups": ["S-1", "S-2"], "max_ol": 29, "max_travel": 22860},
+   {"story": 2, "groups": ["B", "F-1", "F-2", "M", "S-1", "S-2"], "max_ol": 29, "max_travel": 22860}
+  ]
+ },
+ "travel": {
+  "source": "Table 1017.2", "status": "checked",
+  "comment": "exit access travel distance (mm); null = not permitted",
+  "rows": [
+   {"groups": ["A", "E", "F-1", "M", "R-1", "R-2", "R-3", "R-4", "S-1"], "unspr": 60960, "spr": 76200},
+   {"groups": ["I-1"], "unspr": null, "spr": 76200},
+   {"groups": ["B"], "unspr": 60960, "spr": 91440},
+   {"groups": ["F-2", "S-2", "U"], "unspr": 91440, "spr": 121920},
+   {"groups": ["H-1"], "unspr": null, "spr": 22860},
+   {"groups": ["H-2"], "unspr": null, "spr": 30480},
+   {"groups": ["H-3"], "unspr": null, "spr": 45720},
+   {"groups": ["H-4"], "unspr": null, "spr": 53340},
+   {"groups": ["H-5", "I-2", "I-3"], "unspr": null, "spr": 60960},
+   {"groups": ["I-4"], "unspr": 45720, "spr": 60960}
+  ]
+ },
+ "dead_end": {
+  "source": "1020.5 and Exception 2", "status": "base checked, sprinklered group list unchecked",
+  "base": 6096, "sprinklered": 15240,
+  "sprinklered_groups": ["B", "E", "F-1", "F-2", "I-1", "M", "R-1", "R-2", "R-4", "S-1", "S-2", "U"]
+ },
+ "exit_discharge_exception_share": {
+  "source": "1028.2 Exceptions 1 and 2", "status": "checked",
+  "comment": "exit stairways discharging through areas on the level of exit discharge or vestibules: at most this share of the number of required exits",
+  "max_share_num": 1, "max_share_den": 2
+ },
+ "capacity_um_per_occupant": {
+  "source": "1005.3.1 / 1005.3.2", "status": "checked",
+  "stairways": 7620, "other": 5080
+ },
+ "min_door_clear_width": {"source": "1010.1.1", "status": "checked", "mm": 813}
+}

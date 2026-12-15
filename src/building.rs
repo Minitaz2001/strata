@@ -259,6 +259,8 @@ struct StoreyCompiled {
     rooms_json: Vec<V>,
     walls_json: Vec<V>,
     doors_json: Vec<V>,
+    /// per-element input problems that were skipped instead of aborting the compile (L0.9)
+    diagnostics: Vec<V>,
     homology: V,
     cells_counts: [usize; 4],
     room_ids: Vec<String>,
@@ -320,6 +322,8 @@ fn room_tags(r: &V, rid: &str) -> Res<RoomTags> {
         occupiable: flag("occupiable")?,
         load_factor: lf,
         scissor_group: label("scissor_group")?,
+        exit_passageway: flag("exit_passageway")?.unwrap_or(false),
+        exit_discharge_area: flag("exit_discharge_area")?.unwrap_or(false),
     })
 }
 
@@ -735,6 +739,7 @@ fn compile_storey(
     let mut room_exit_anchors: Map<usize, Vec<Pt>> = Map::new();
     let mut portals: Vec<(String, Pt, Pt, usize, usize, bool)> = Vec::new();
     let mut door_tag_map: Map<String, (Option<ExitTag>, Option<i64>)> = Map::new();
+    let mut diagnostics: Vec<V> = Vec::new();
 
     if let Some(darr) = s["doors"].as_array() {
         for door in darr {
@@ -752,6 +757,8 @@ fn compile_storey(
             let mut cursor = a;
             let mut pieces = Vec::new();
             let mut matched_pair = None;
+            let mut pushed: Vec<(usize, (Pt, Pt))> = Vec::new();
+            let mut problem: Option<V> = None;
             for (&(u, v), &[l, r]) in &uses {
                 if !on_seg128(u, v, cursor)
                     || v <= cursor
@@ -765,13 +772,21 @@ fn compile_storey(
                 if door["rooms"] != json!([ids_with_out[l], ids_with_out[r]])
                     && door["rooms"] != json!([ids_with_out[r], ids_with_out[l]])
                 {
-                    return Err(format!("HOST_CHANGED {did} at {cursor:?} {} {}", ids_with_out[l], ids_with_out[r]));
+                    problem = Some(json!({
+                        "code": "DOOR_SPANS_OTHER_ROOMS", "door": did, "storey": sid, "at": cursor,
+                        "found_rooms": [ids_with_out[l], ids_with_out[r]], "declared_rooms": door["rooms"],
+                        "message": "the door's opening runs along a wall between other rooms (often a jamb over a wall junction); move or shorten it",
+                    }));
+                    break;
                 }
                 let taken = occupied.entry(j).or_default();
                 if taken.iter().any(|&(x, y)| cursor < y && end > x) {
-                    return Err(format!("PORT_OVERLAP {did}"));
+                    problem = Some(json!({"code": "DOOR_OVERLAPS_DOOR", "door": did, "storey": sid, "at": cursor,
+                        "message": "the opening overlaps another door's opening on the same wall"}));
+                    break;
                 }
                 taken.push((cursor, end));
+                pushed.push((j, (cursor, end)));
                 pieces.push(json!([j, cursor, end]));
                 matched_pair = Some((l.min(r), l.max(r)));
                 cursor = end;
@@ -779,8 +794,18 @@ fn compile_storey(
                     break;
                 }
             }
-            if cursor != b {
-                return Err(format!("DETACHED {did} at {cursor:?}"));
+            if problem.is_none() && cursor != b {
+                problem = Some(json!({"code": "DOOR_NOT_ON_A_WALL", "door": did, "storey": sid, "at": cursor,
+                    "message": "part of the opening is not on any room boundary"}));
+            }
+            if let Some(pb) = problem {
+                for (j, iv) in pushed {
+                    if let Some(t) = occupied.get_mut(&j) {
+                        t.retain(|x| *x != iv);
+                    }
+                }
+                diagnostics.push(pb);
+                continue;
             }
             let d_area = length_mm(p, q) * ht as f64 / 1e6;
             let mp = matched_pair.unwrap();
@@ -921,6 +946,10 @@ fn compile_storey(
                 "hole_kinds": room_hole_kinds[i],
                 "cw_cells": if room_hole_rings[i].is_empty() { 1 } else { cell_polys.iter().filter(|(ri, _)| *ri == i + 1).count() },
             });
+            // L0.9: `name` is display only; `id` is the identity the gate keys on (e2e #2)
+            if let Some(nm) = rooms_arr[i]["name"].as_str() {
+                rj["name"] = json!(nm);
+            }
             let t = &tags_of[i];
             if t.exit_enclosure {
                 rj["exit_enclosure"] = json!(true);
@@ -939,6 +968,12 @@ fn compile_storey(
             }
             if let Some(x) = &t.scissor_group {
                 rj["scissor_group"] = json!(x);
+            }
+            if t.exit_passageway {
+                rj["exit_passageway"] = json!(true);
+            }
+            if t.exit_discharge_area {
+                rj["exit_discharge_area"] = json!(true);
             }
             if let Some((n, d)) = t.load_factor {
                 rj["load_factor_m2"] = json!(n as f64 / d as f64);
@@ -967,6 +1002,7 @@ fn compile_storey(
         rooms_json,
         walls_json,
         doors_json,
+        diagnostics,
         homology: hom_v,
         cells_counts: [2 * nv, b1.len(), b2.len(), b3.len()],
         room_ids,
@@ -1252,8 +1288,8 @@ fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
         return Err("BAD_CODE_BLOCK code must be an object".into());
     }
     for k in c.as_object().unwrap().keys() {
-        if !matches!(k.as_str(), "standard" | "sprinklered" | "limits" | "separations") {
-            return Err(format!("UNKNOWN_CODE_FIELD {k} (standard, sprinklered, limits, separations)"));
+        if !matches!(k.as_str(), "standard" | "sprinklered" | "limits" | "separations" | "tables") {
+            return Err(format!("UNKNOWN_CODE_FIELD {k} (standard, sprinklered, limits, separations, tables)"));
         }
     }
     let standard = c["standard"].as_str().unwrap_or("IBC2021").to_string();
@@ -1306,7 +1342,9 @@ fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
             }
         }
     }
-    Ok(Some(CodeSpec { standard, sprinklered, limits: lim, raw_limits: raw }))
+    // L0.9: per-room limits from data/ibc2021.json unless `"tables": false`
+    let tables = !matches!(c["tables"], V::Bool(false));
+    Ok(Some(CodeSpec { standard, sprinklered, limits: lim, raw_limits: raw, tables }))
 }
 
 /// L0.5 `egress` options: clearance_mm (0..=5000), portal_spacing_mm (0 = L0.4 midpoint-only),
@@ -1864,12 +1902,13 @@ pub fn compile(doc: &V) -> Res<V> {
     let (mut ibc_out, ibc_certs) = if code.is_some() || any_tag {
         let inp = IbcInput {
             storey_ids: compiled.iter().map(|sc| sc.id.clone()).collect(),
+            storey_z: compiled.iter().map(|sc| sc.z_mm).collect(),
             rooms: &eg_rooms,
             meta: ibc_meta,
             doors: ibc_doors,
             stairs: ibc_stairs,
             opts,
-            code: code.unwrap_or(CodeSpec { standard: "IBC2021".into(), sprinklered: None, limits: Limits::default(), raw_limits: json!({}) }),
+            code: code.unwrap_or(CodeSpec { standard: "IBC2021".into(), sprinklered: None, limits: Limits::default(), raw_limits: json!({}), tables: false }),
         };
         let (ib, certs) = crate::ibc::analyze_with_certs(&inp, emit_certs)?;
         (Some(ib), certs)
@@ -2068,6 +2107,14 @@ pub fn compile(doc: &V) -> Res<V> {
     }
     if let Some(ix) = ifcx_out {
         out["ifcx"] = ix;
+    }
+    let diags: Vec<V> = compiled.iter().flat_map(|sc| sc.diagnostics.iter().cloned()).collect();
+    if !diags.is_empty() {
+        if let Some(ib) = out.get_mut("ibc") {
+            ib["pass"] = json!(false);
+            ib["incomplete_input"] = json!(true);
+        }
+        out["diagnostics"] = json!(diags);
     }
     Ok(out)
 }

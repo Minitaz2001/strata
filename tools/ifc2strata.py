@@ -39,8 +39,34 @@ from shapely.ops import polygonize, unary_union
 GEOM = ifcopenshell.geom.settings()
 GEOM.set(GEOM.USE_WORLD_COORDS, True)
 
-IBC2021 = {"travel_m": 60.96, "common_path_m": 22.86, "dead_end_m": 6.096, "min_exit_door_clear_width_mm": 813}
-IBC2021_SPRINKLERED = {"travel_m": 76.2, "common_path_m": 30.48, "dead_end_m": 15.24, "min_exit_door_clear_width_mm": 813}
+ROLE_KEYS = {"strata_role", "strataegressrole", "egressrole", "egress_role", "strata_egress_role"}
+TENANCY_KEYS = {"tenancy", "tenant", "unit", "dwellingunit", "dwelling_unit"}
+
+
+def gid(g: str) -> str:
+    """IFC GlobalId -> Strata id (charset [0-9A-Za-z_$] -> [0-9A-Za-z_-], injective). Identity, never a name."""
+    return g.replace("$", "-")
+
+
+def prop(psets: dict, keys: set[str]):
+    for pset in psets.values():
+        for k, v in pset.items():
+            if k.lower().replace(" ", "") in keys and v not in (None, ""):
+                return v
+    return None
+
+
+def role_of(space, psets: dict, notes: list[str], rid: str) -> str | None:
+    """Egress role: a property wins; else the name, passageway before stair ("Stair 2 Exit Passageway")."""
+    v = prop(psets, ROLE_KEYS)
+    if isinstance(v, str) and v.lower() in ("exit_enclosure", "exit_passageway", "exit_discharge_area", "corridor"):
+        return v.lower()
+    lname = " ".join(x for x in [space.Name, space.LongName, space.ObjectType] if x).lower()
+    for pat, role in ((r"passage", "exit_passageway"), (r"stair", "exit_enclosure"), (r"corr|hall", "corridor")):
+        if re.search(pat, lname):
+            notes.append(f"ROLE_FROM_NAME {rid} {role} (name {lname!r}); set a StrataRole property to assert it")
+            return role
+    return None
 
 
 def slug(s: str, used: set[str]) -> str:
@@ -142,10 +168,11 @@ def convert(path: str, args) -> tuple[dict, dict]:
     storeys = sorted(f.by_type("IfcBuildingStorey"), key=lambda s: float(s.Elevation or 0.0))
     if not storeys:
         raise SystemExit("no IfcBuildingStorey")
-    fire_exit_known = any("FireExit" in ue.get_psets(d).get("Pset_DoorCommon", {}) for d in f.by_type("IfcDoor"))
-    exit_mode = args.exits or ("fireexit" if fire_exit_known else "exterior")
+    # exterior doors are exits only when the model says so (Pset_DoorCommon.FireExit) or the user asserts it;
+    # the rest stay untagged and the kernel counts them as POSSIBLE exits (undecided, never pass)
+    exit_mode = args.exits or "fireexit"
     if exit_mode == "exterior":
-        notes.append("EXITS_ASSUMED every exterior door is treated as an exit to a public way (no Pset_DoorCommon.FireExit in the model); pass --exits fireexit to require it")
+        notes.append("EXITS_ASSERTED every exterior door is asserted to be an exit to a public way (--exits exterior)")
 
     verts: dict[str, list[int]] = {}
 
@@ -226,14 +253,19 @@ def convert(path: str, args) -> tuple[dict, dict]:
             matched = best is not None and best_a >= 0.3 * min(fc.area, footprint_area(sfp, best))
             if matched:
                 nm = " ".join(x for x in [best.Name, best.LongName] if x)
-                rid = slug(nm or best.GlobalId, used_ids)
+                rid = slug(gid(best.GlobalId), used_ids)
             else:
-                rid = slug(f"{st.Name or 'L'}_unnamed_{fi}", used_ids)
+                # no space: identity from the storey and the face's position (stable while the walls stay put)
+                cx, cy = fc.representative_point().x, fc.representative_point().y
+                nm = None
+                rid = slug(f"F_{gid(st.GlobalId)}_{round(cx / 100)}_{round(cy / 100)}", used_ids)
             ext_ring = list(fc.exterior.coords)[:-1]
             if Polygon(ext_ring).exterior.is_ccw is False:
                 ext_ring = ext_ring[::-1]
             loop = dedup([vid(x, y) for x, y in ext_ring])
             room = {"id": rid, "loop": loop}
+            if nm:
+                room["name"] = nm[:120]
             holes = []
             for h in fc.interiors:
                 hl = dedup([vid(x, y) for x, y in list(h.coords)[:-1]])
@@ -251,11 +283,19 @@ def convert(path: str, args) -> tuple[dict, dict]:
                 elif args.load_factor_ft2:
                     room["load_factor_ft2"] = args.load_factor_ft2
                 lname = (best.LongName or best.Name or "").lower()
-                if re.search(r"stair", lname):
+                role = role_of(best, ps, notes, rid)
+                if role == "exit_enclosure":
                     room["exit_enclosure"] = True
                     enclosure_faces.append((si, rid, fc))
-                elif re.search(r"corr|hall", lname):
+                elif role == "exit_passageway":
+                    room["exit_passageway"] = True
+                elif role == "exit_discharge_area":
+                    room["exit_discharge_area"] = True
+                elif role == "corridor":
                     room["corridor"] = True
+                ten = prop(ps, TENANCY_KEYS)
+                if ten is not None and role not in ("exit_enclosure", "exit_passageway", "corridor"):
+                    room["tenancy"] = str(ten)[:64]
                 if re.search(r"closet|shaft|mech|elec|riser|storage", lname):
                     room["occupiable"] = False
                 idmap["rooms"][rid] = best.GlobalId
@@ -281,8 +321,10 @@ def convert(path: str, args) -> tuple[dict, dict]:
             if side[0] == side[1]:
                 notes.append(f"DOOR_SAME_ROOM {d.GlobalId} {d.Name} ({side[0]}): skipped")
                 continue
-            did = slug(f"D_{d.Tag or d.Name or d.GlobalId}", used_ids)
+            did = slug(gid(d.GlobalId), used_ids)
             rec = {"id": did, "a": vid(*a), "b": vid(*b), "height": int(round((d.OverallHeight or 2100) * mm)), "rooms": side if side[0] != "OUT" else side[::-1]}
+            if d.Tag or d.Name:
+                rec["name"] = str(d.Tag or d.Name)[:120]
             ps = ue.get_psets(d)
             cw = None
             for pset in ps.values():
@@ -317,8 +359,12 @@ def convert(path: str, args) -> tuple[dict, dict]:
     if stairs:
         doc["stairs"] = stairs
     if args.code:
-        doc["code"] = {"standard": "IBC2021", "sprinklered": bool(args.sprinklered), "limits": dict(IBC2021_SPRINKLERED if args.sprinklered else IBC2021)}
-        notes.append("LIMITS IBC 2021 limits for occupancy group B/most groups (1017.2, 1006.2.1, 1020.5, 1010.1.1); edit code.limits for other groups and local amendments")
+        doc["code"] = {"standard": "IBC2021", "limits": {"min_exit_door_clear_width_mm": 813}}
+        if args.sprinklered or args.unsprinklered:
+            doc["code"]["sprinklered"] = bool(args.sprinklered)
+        else:
+            notes.append("SPRINKLERS_UNKNOWN pass --sprinklered or --unsprinklered; until then a verdict passes only within the unsprinklered limit and fails only beyond the sprinklered one")
+        notes.append("LIMITS per room from data/ibc2021.json by IfcSpace occupancy (Pset_SpaceOccupancyRequirements.OccupancyType); door clear width 813 mm (1010.1.1)")
     if args.clearance:
         doc["egress"] = {"clearance_mm": args.clearance}
     if args.certificates:
@@ -348,8 +394,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("ifc")
     ap.add_argument("-o", "--out", help="building/1 JSON to write (default: <ifc>.building.json)")
     ap.add_argument("--code", choices=["ibc2021"], help="activate the IBC 2021 analysis with its default limits")
-    ap.add_argument("--sprinklered", action="store_true")
-    ap.add_argument("--exits", choices=["fireexit", "exterior"], help="which exterior doors are exits (default: FireExit if the model says, else every exterior door)")
+    ap.add_argument("--sprinklered", action="store_true", help="the building is sprinklered throughout (903.3.1.1/2)")
+    ap.add_argument("--unsprinklered", action="store_true")
+    ap.add_argument("--exits", choices=["fireexit", "exterior"], help="which exterior doors are exits: Pset_DoorCommon.FireExit (default) or every exterior door (asserted)")
     ap.add_argument("--clearance", type=int, default=0, help="walker clearance radius (mm)")
     ap.add_argument("--certificates", action="store_true")
     ap.add_argument("--load-factor-ft2", type=float, help="IBC 1004.5 load factor for spaces without Pset_SpaceOccupancyRequirements.AreaPerOccupant")
