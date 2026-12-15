@@ -91,7 +91,7 @@ Between storeys `k` and `k+1`, `LevelOverlay` nodes all segments of both floor p
 
 ## 6. Egress, IBC Chapter 10 (`ibc/1`), and Travel Certificates
 
-- **Free space:** `F_c = R ⊖ K` where `K` is the integer octagon circumscribing the clearance disk of radius `c` (exact `i128` predicates, pinch-vertex sector guard, midpoint-centred open-plan anchor lattice ensuring `d(305) >= d(0)` for every fixed point).
+- **Free space:** `F_c = R ⊖ K` where `K` is the integer 16-gon circumscribing the clearance disk of radius `c` (exact `i128` predicates, pinch-vertex sector guard, midpoint-centred open-plan anchor lattice ensuring `d(305) >= d(0)` for every fixed point).
 - **IBC 2021 Chapter 10 (`src/ibc.rs`):**
   - *Exit-enclosure stacks:* union-find over rooms tagged `exit_enclosure: true` joined by stairs or enclosure doors. A door from a storey's exit-access area into a stack counts as an exit iff the stack reaches a public way without re-entering that storey's exit-access area. Each stack is **one** exit regardless of door count.
   - *Exit-access travel (1017.3) & tenancy isolation (1016.2):* per-storey visibility run stopping at exit door throats, routed only through the room's own tenancy and untagged rooms.

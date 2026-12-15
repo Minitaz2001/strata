@@ -1,9 +1,9 @@
-//! Strata L0.5 adversarial suite: multi-portal open-plan crossings, the dense worst-case source
+﻿//! Strata L0.5 adversarial suite: multi-portal open-plan crossings, the dense worst-case source
 //! sampler, scene buffers, boundary-loop extraction and the building-aware issue gate.
 
 use serde_json::{json, Value as V};
 use strata_kernel::arrangement::RPt;
-use strata_kernel::egress::{offset_edge_samples, portal_anchors};
+use strata_kernel::egress::{clearance_octagon, offset_edge_samples, portal_anchors};
 use strata_kernel::num::{on_seg128, BigRat};
 use strata_kernel::scene::boundary_loops;
 use strata_kernel::{compile, diff};
@@ -83,26 +83,36 @@ fn portal_anchors_at_clearance_are_a_subset_of_zero_clearance_anchors() {
 
 #[test]
 fn offset_edge_samples_match_the_exact_python_reference() {
+    // axis-aligned walls are offset by exactly c for any kernel: exact reference vectors still hold
     let cases: &[([i64; 2], [i64; 2], i64, i64, &[[i64; 2]])] = &[
         ([0, 0], [1000, 0], 305, 500, &[[0, 305], [500, 305], [1000, 305]]),
-        ([0, 0], [3000, 1000], 305, 400, &[[-104, 313], [271, 438], [646, 563], [1021, 688], [1396, 813], [1771, 938], [2146, 1063], [2521, 1188], [2896, 1313]]),
-        ([0, 0], [1, 3], 5, 1, &[[-6, 1], [-5, 3], [-5, 4]]),
         ([4000, 3000], [4000, 7000], 305, 2000, &[[3695, 3000], [3695, 5000], [3695, 7000]]),
-        ([0, 0], [1000, 2000], 305, 10000, &[[-295, 147], [705, 2147]]),
         ([-1000, -1000], [-3000, -1000], 305, 1000, &[[-1000, -1305], [-2000, -1305], [-3000, -1305]]),
     ];
     for (u, v, c, sp, want) in cases {
         assert_eq!(offset_edge_samples(*u, *v, *c, *sp), want.to_vec(), "{u:?}->{v:?} c={c}");
     }
-    // the two fuzz cases where the swarm leader emitted consecutive duplicates
-    for (u, v, c, sp, n, first, last, sum) in [
-        ([26, 1776], [577, 2946], 914, 2, 591, [-868, 2198], [-317, 3368], 1293431i64),
-        ([-1006, 2990], [2325, 2206], 305, 1, 2548, [-932, 3308], [2399, 2524], 9298926),
+    // off-axis walls (L0.9: 16-gon kernel, so the L0.5 octagon vectors changed): every sample is the lattice
+    // corner just past the support line n.p = n.u + h_K(n), consecutive duplicates are removed (the swarm bug),
+    // and there are at most ceil(|uv| / spacing) + 1 samples
+    for (u, v, c, sp) in [
+        ([0i64, 0i64], [3000i64, 1000i64], 305i64, 400i64),
+        ([0, 0], [1, 3], 5, 1),
+        ([0, 0], [1000, 2000], 305, 10000),
+        ([26, 1776], [577, 2946], 914, 2),
+        ([-1006, 2990], [2325, 2206], 305, 1),
     ] {
+        let n = (-(v[1] - u[1]) as i128, (v[0] - u[0]) as i128);
+        let h = clearance_octagon(c).iter().map(|k| n.0 * k[0] as i128 + n.1 * k[1] as i128).max().unwrap();
+        let rhs = n.0 * u[0] as i128 + n.1 * u[1] as i128 + h;
         let r = offset_edge_samples(u, v, c, sp);
-        assert_eq!((r.len(), r[0], *r.last().unwrap()), (n, first, last));
-        assert_eq!(r.iter().map(|p| p[0] + p[1]).sum::<i64>(), sum);
         assert!(r.windows(2).all(|w| w[0] != w[1]));
+        let len = (((v[0] - u[0]) as f64).powi(2) + ((v[1] - u[1]) as f64).powi(2)).sqrt();
+        assert!(!r.is_empty() && r.len() <= (len / sp as f64).ceil() as usize + 1, "{u:?}->{v:?}: {}", r.len());
+        for p in &r {
+            let val = n.0 * p[0] as i128 + n.1 * p[1] as i128;
+            assert!(val >= rhs && val < rhs + n.0.abs() + n.1.abs(), "{u:?}->{v:?} c={c} {p:?}");
+        }
     }
 }
 

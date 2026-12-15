@@ -1,11 +1,11 @@
-//! Strata L0.4 adversarial suite: L0.3 bug regressions, exact clearance predicates, multi-room /
+﻿//! Strata L0.4 adversarial suite: L0.3 bug regressions, exact clearance predicates, multi-room /
 //! multi-storey building egress, and the globally glued multi-storey cellular complex.
 
 use serde_json::{json, Value as V};
 use strata_kernel::building::lattice_mid;
 use strata_kernel::compile;
 use strata_kernel::egress::{
-    clearance_obstacle, clearance_octagon, seg_hits_open_convex, segment_visible, shortest_egress,
+    clearance_obstacle, clearance_octagon, convex_hull, seg_hits_open_convex, segment_visible, shortest_egress,
     shortest_egress_clearance,
 };
 use strata_kernel::arrangement::node_segments;
@@ -162,8 +162,20 @@ fn seg_hits_open_convex_matches_reference_vectors() {
 
 #[test]
 fn clearance_obstacle_matches_reference_and_circumscribes_disk() {
-    for (a, b, c, want) in OBSTACLE_CASES {
-        assert_eq!(clearance_obstacle(*a, *b, *c), want.to_vec(), "{a:?} {b:?} {c}");
+    // L0.9 (audit CE3): K is a 16-gon, so the L0.4 octagon reference vectors no longer apply; the obstacle
+    // must be the exact hull of a + K and b + K, and contain the old (octagon) reference only where it must.
+    for (a, b, c, _want) in OBSTACLE_CASES {
+        let pts: Vec<_> = clearance_octagon(*c).iter().flat_map(|k| [[a[0] + k[0], a[1] + k[1]], [b[0] + k[0], b[1] + k[1]]]).collect();
+        assert_eq!(clearance_obstacle(*a, *b, *c), convex_hull(&pts), "{a:?} {b:?} {c}");
+    }
+    // tightness: every wall offset h_K(n) lies in [c|n|, 1.0197 c|n| + 2|n|] (octagon: up to 1.0824 c|n|)
+    for c in [305i64, 610, 914] {
+        let k = clearance_octagon(c);
+        for (nx, ny) in [(1i64, 0i64), (12, 5), (5, 12), (1, 1), (3, 1), (7, 2), (-4, 9), (2, -11)] {
+            let h = k.iter().map(|p| nx * p[0] + ny * p[1]).max().unwrap() as f64;
+            let n = ((nx * nx + ny * ny) as f64).sqrt();
+            assert!(h >= c as f64 * n - 1e-9 && h <= 1.0197 * c as f64 * n + 2.0 * n, "c={c} n=({nx},{ny}) h/n={}", h / n);
+        }
     }
     // K contains the disk: every facet's distance from the origin >= c (exact squared test)
     for c in [1i64, 2, 7, 305, 914, 1_000_000] {

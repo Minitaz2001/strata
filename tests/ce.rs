@@ -106,3 +106,20 @@ fn ce1_sound_lower_bound_brackets_true_travel() {
     assert!(lo <= truth && truth <= hi, "[{lo}, {hi}] vs {truth}");
     assert!(truth - lo < 0.05, "lower bound within the 50 mm piece pitch: {lo}");
 }
+
+/// CE3: a 650 mm corridor along (12, 5) at 305 mm clearance is passable for a disk (650 >= 610). The L0.8 octagon
+/// offset it by up to 1.0824c and lost the room; the 16-gon must keep it reachable, like its axis-aligned twin.
+#[test]
+fn ce3_angled_650_corridor_is_passable_at_305() {
+    for (dir, nrm) in [([12i64, 5i64], [-5i64, 12i64]), ([13, 0], [0, 13])] {
+        let (l, w) = (600, 50);
+        let b = [dir[0] * l, dir[1] * l];
+        let doc = json!({"schema":"building/1","certificates":true,"egress":{"clearance_mm":305},
+            "vertices":{"A":[0,0],"B":b,"C":[b[0] + nrm[0] * w, b[1] + nrm[1] * w],"D":[nrm[0] * w, nrm[1] * w]},
+            "storeys":[{"id":"L1","z_mm":0,"height_mm":3000,"rooms":[{"id":"K","loop":["A","B","C","D"]}],
+                "doors":[{"id":"x","a":"A","b":"D","height":2100,"rooms":["K","OUT"],"exit":{"kind":"public_way"}}]}]});
+        let out = compile(&doc, false).unwrap();
+        let t = out["building_egress"]["rooms"][0]["travel_m"].as_f64();
+        assert!(t.map_or(false, |t| (t - 7.495).abs() < 0.01), "{dir:?}: {t:?}");
+    }
+}

@@ -719,29 +719,47 @@ pub fn shortest_egress(
 // ===========================================================================
 //
 // Clearance model. A walker of clearance c is a point x whose closed "body" x + K stays inside the
-// room region R, where K is the integer octagon CIRCUMSCRIBING the disk of radius c (vertices
-// (+-c,+-s),(+-s,+-c), s = ceil(c(sqrt2 - 1))). Free space F_c = R (-) K = R \ U_e int(e (+) K) over
+// room region R, where K is the integer 16-gon CIRCUMSCRIBING the disk of radius c (L0.9; an octagon
+// in L0.4-L0.8, see `clearance_octagon`). Free space F_c = R (-) K = R \ U_e int(e (+) K) over
 // every boundary edge e of the outer ring AND the holes: the outer ring is eroded inward and the
 // holes are expanded outward implicitly, so pinches and topology changes need no offset polygon.
 // Corner geometry vs the true disk: at convex room corners (reflex for the walker) the free corner
 // is the MITER of two offset lines (exact for the disk too); around expanded hole corners / reflex
-// room corners the boundary is the octagon's 3-facet BEVEL instead of a circular arc. Every wall is
-// offset by h_K(n) in [c, c / cos(22.5 deg)] = [c, 1.0824c] along its normal (= c exactly for axis
-// and 45-degree walls), so clearance is never under-estimated; corridors narrower than 2c are always
-// pinched, and corridors in [2c, 2 * 1.0824c] may be conservatively pinched for off-axis walls.
+// room corners the boundary is a few 16-gon facets instead of a circular arc. Every wall is offset by
+// h_K(n) in [c, c / cos(11.25 deg)] ~ [c, 1.0196c] along its normal (= c exactly for axis walls), so
+// clearance is never under-estimated; corridors narrower than 2c are always pinched, and corridors in
+// [2c, 2 * 1.0196c] may be conservatively pinched for off-axis walls.
 // All predicates are exact i128 (bit budget: 2x-scaled coordinates < 2^23 -> crosses < 2^47,
 // fraction comparisons < 2^95).
 
-/// Integer octagon circumscribing the disk of radius `c` (degenerates to a square when s == c).
+/// Integer 16-gon circumscribing the disk of radius `c` (L0.9, audit CE3; L0.4-L0.8 used an octagon whose
+/// off-axis offsets reached 1.0824c and pinched 650 mm corridors at 22.6 degrees for c = 305). Vertices sit at
+/// 11.25 + 22.5k degrees, so axis-aligned walls offset by exactly c and every wall offset lies in [c, ~1.0196c].
+/// Exact integer construction, mirrored bit for bit by verify/check_certificate.py: ceil'd rational constants,
+/// then every edge line is checked to stay >= c from the centre and the ring is bumped outward until it does.
+/// (The name is kept for API stability.)
 pub fn clearance_octagon(c: i64) -> Vec<Pt> {
     let c128 = c as i128;
-    let two_c2 = 2 * c128 * c128;
-    let mut n = isqrt128(two_c2);
-    if n * n < two_c2 {
-        n += 1;
+    let up = |num: i128| -> i64 { ((c128 * num + 999_999_999) / 1_000_000_000) as i64 };
+    let (mut t, mut bx, mut by) = (up(198_912_368), up(847_759_066), up(566_454_498));
+    loop {
+        let v: Vec<Pt> = vec![
+            [c, -t], [c, t], [bx, by], [by, bx], [t, c], [-t, c], [-by, bx], [-bx, by],
+            [-c, t], [-c, -t], [-bx, -by], [-by, -bx], [-t, -c], [t, -c], [by, -bx], [bx, -by],
+        ];
+        let ok = (0..16).all(|i| {
+            let (a, b) = (v[i], v[(i + 1) % 16]);
+            let cr = a[0] as i128 * b[1] as i128 - a[1] as i128 * b[0] as i128;
+            let (dx, dy) = ((b[0] - a[0]) as i128, (b[1] - a[1]) as i128);
+            cr * cr >= c128 * c128 * (dx * dx + dy * dy)
+        });
+        if ok {
+            return v;
+        }
+        t += 1;
+        bx += 1;
+        by += 1;
     }
-    let s = (n - c128) as i64;
-    vec![[c, -s], [c, s], [s, c], [-s, c], [-c, s], [-c, -s], [-s, -c], [s, -c]]
 }
 
 /// Strictly convex CCW hull (collinear + duplicate points removed), starting at min (y, x).
@@ -774,7 +792,7 @@ pub fn convex_hull(pts: &[Pt]) -> Vec<Pt> {
     lower
 }
 
-/// Minkowski sum of segment [a, b] with `clearance_octagon(c)` (Nanbeige T2, audited: correct).
+/// Minkowski sum of segment [a, b] with the clearance kernel `clearance_octagon(c)` (any convex kernel).
 pub fn clearance_obstacle(a: Pt, b: Pt, c: i64) -> Vec<Pt> {
     let k = clearance_octagon(c);
     let mut pts = Vec::with_capacity(16);
@@ -1167,7 +1185,7 @@ pub fn offset_edge_samples(u: Pt, v: Pt, c: i64, spacing: i64) -> Vec<Pt> {
 impl ClearanceRegion {
     /// L0.5 dense worst-case candidates (exact lattice points in the closed free space): the L0.4
     /// corner sources, every free bend vertex (expanded hole corners), offset samples along every
-    /// outer and hole edge at the octagon support distance, and an interior lattice grid. The grid
+    /// outer and hole edge at the kernel support distance, and an interior lattice grid. The grid
     /// pitch is `spacing`, widened so the grid stays below ~4096 points.
     pub fn worst_case_candidates(&self, spacing: i64) -> Vec<Pt> {
         let mut out: Set<Pt> = self.corner_sources().0.into_iter().collect();
@@ -1437,7 +1455,7 @@ pub fn building_egress_full(
         } else if d.0 == 0 || d.1 == 0 {
             [-(d.1.signum() as i64) * c2, (d.0.signum() as i64) * c2]
         } else {
-            // the wall's own obstacle reaches n.x >= n.mid + h_K(n), h_K(n) in [c|n|, 1.0824c|n|]:
+            // the wall's own obstacle reaches n.x >= n.mid + h_K(n), h_K(n) in [c|n|, 1.0196c|n|]:
             // start just past it and step outward until the rounded lattice point clears it exactly
             let n = (-d.1, d.0);
             let h = kernel.iter().map(|k| n.0 * k[0] as i128 + n.1 * k[1] as i128).max().unwrap();
@@ -1718,7 +1736,7 @@ pub fn building_egress_full(
         "clearance_model": if clearance_mm == 0 {
             "zero clearance: regularized cl(int(F)) visibility"
         } else {
-            "free space R (-) K, K = integer octagon circumscribing the clearance disk: mitered convex room corners, 3-facet beveled hole / reflex corners (polygonal, not circular arcs), wall offsets in [c, 1.0824c]"
+            "free space R (-) K, K = integer 16-gon circumscribing the clearance disk: mitered convex room corners, faceted hole / reflex corners (polygonal, not circular arcs), wall offsets in [c, 1.0196c]"
         },
         "portal_model": if opts.portal_spacing_mm > 0 {
             "doors are crossed at their exact midpoint; open-plan (virtual) pieces at every exact lattice anchor of a midpoint-centred grid (anchors at clearance c are a subset of those at 0 and always include the midpoint), so travel is <= the L0.4 midpoint-only model and converges to the true crossing as the pitch shrinks"

@@ -185,14 +185,25 @@ def _in_region_r(
 
 
 def _clearance_octagon(c: int) -> list[tuple[int, int]]:
+    """Integer 16-gon circumscribing the disk of radius c (L0.9; mirrors egress::clearance_octagon exactly)."""
     if c <= 0:
         return []
-    two_c2 = 2 * c * c
-    n = math.isqrt(two_c2)
-    if n * n < two_c2:
-        n += 1
-    s = n - c
-    return [(c, -s), (c, s), (s, c), (-s, c), (-c, s), (-c, -s), (-s, -c), (s, -c)]
+    up = lambda num: (c * num + 999_999_999) // 1_000_000_000
+    t, bx, by = up(198_912_368), up(847_759_066), up(566_454_498)
+    while True:
+        v = [(c, -t), (c, t), (bx, by), (by, bx), (t, c), (-t, c), (-by, bx), (-bx, by),
+             (-c, t), (-c, -t), (-bx, -by), (-by, -bx), (-t, -c), (t, -c), (by, -bx), (bx, -by)]
+        ok = True
+        for i in range(16):
+            a, b = v[i], v[(i + 1) % 16]
+            cr = a[0] * b[1] - a[1] * b[0]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            if cr * cr < c * c * (dx * dx + dy * dy):
+                ok = False
+                break
+        if ok:
+            return v
+        t, bx, by = t + 1, bx + 1, by + 1
 
 
 def _convex_hull(pts: list[tuple[int, int]]) -> list[tuple[int, int]]:

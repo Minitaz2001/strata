@@ -78,7 +78,7 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 
 | Field | Default | Notes |
 |---|---|---|
-| `clearance_mm` | `0` | Walker clearance radius `c` in mm (`0..=5000`); modelled by the circumscribing integer octagon `K`. |
+| `clearance_mm` | `0` | Walker clearance radius `c` in mm (`0..=5000`); modelled by the circumscribing integer 16-gon `K` (L0.9; octagon before). |
 | `portal_spacing_mm` | `500` | Open-plan (`virtual`) anchor lattice pitch in mm (`0` = L0.4 midpoint-only). |
 | `sampler` | `"holes"` | `"corners"` \| `"holes"` \| `"all"`. Dense worst-case source sampling. |
 | `sample_mm` | `500` | Dense sampling pitch in mm (`>= 50`). |
