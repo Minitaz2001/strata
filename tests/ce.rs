@@ -123,3 +123,32 @@ fn ce3_angled_650_corridor_is_passable_at_305() {
         assert!(t.map_or(false, |t| (t - 7.495).abs() < 0.01), "{dir:?}: {t:?}");
     }
 }
+
+/// CE5: a column-grid office at 305 mm clearance. L0.8 capped the cover at 2048 leaves INCLUDING the base
+/// triangulation (a 64-column F_c starts near 2900) and bounded each leaf by vertex hi + longest edge, so it never
+/// converged. The leaf budget is now on top of the base, and the cone bound makes leaves seen whole from one node exact.
+#[test]
+fn ce5_column_grid_converges_at_305() {
+    let mut v = json!({"o0":[0,0],"o1":[20000,0],"o2":[20000,20000],"o3":[0,20000],"x0":[0,9000],"x1":[0,11000]});
+    let mut holes = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let (cx, cy) = (2500 + 5000 * i, 2500 + 5000 * j);
+            let mut ids = Vec::new();
+            for (k, (dx, dy)) in [(-250, -250), (-250, 250), (250, 250), (250, -250)].into_iter().enumerate() {
+                let id = format!("c{i}{j}{k}");
+                v[&id] = json!([cx + dx, cy + dy]);
+                ids.push(id);
+            }
+            holes.push(json!({"kind":"shaft","loop":ids}));
+        }
+    }
+    let doc = json!({"schema":"building/1","vertices":v,"certificates":true,"egress":{"clearance_mm":305},
+        "storeys":[{"id":"L1","z_mm":0,"height_mm":3000,
+            "rooms":[{"id":"Office","loop":["o0","o1","o2","o3","x1","x0"],"holes":holes}],
+            "doors":[{"id":"x","a":"x0","b":"x1","height":2100,"rooms":["Office","OUT"],"exit":{"kind":"public_way"}}]}]});
+    let out = compile(&doc, false).unwrap();
+    let cc = &out["certificates"]["building_egress"]["continuous_claims"][0];
+    assert_eq!(cc["converged"], true, "lo {} hi {} leaves {}", cc["lo_m"], cc["hi_m"], cc["leaf_count"]);
+    assert!(cc["leaf_cones"].as_array().unwrap().iter().any(|c| !c.is_null()));
+}

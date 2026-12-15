@@ -2378,6 +2378,8 @@ struct TriState {
     u: u128,
     uid: usize,
     tri: [Pt; 3],
+    /// L0.9 (CE5): graph node that sees all of the triangle; its bound is then exact at a vertex
+    cone: Option<usize>,
 }
 impl Ord for TriState {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -2489,21 +2491,53 @@ fn build_continuous_claims_fc(
         }]
     } else {
         // Explicit exact F_c = cl(int(R \ union(O_e))) via LevelOverlay
+        // L0.9 (CE5): an edge strictly inside some clearance obstacle (both endpoints strictly inside a convex
+        // obstacle) is never on the boundary of F_c, so it only subdivides faces; drop it. Every wall edge lies inside
+        // its own obstacle, and most obstacle edges inside a neighbour's, so this removes most of the arrangement.
+        let obs_bb: Vec<[i64; 4]> = obstacles_2x.iter().map(|o| bbox4(o)).collect();
+        let strictly_in = |pt: Pt, k: usize| -> bool {
+            let bb = obs_bb[k];
+            if pt[0] <= bb[0] || pt[0] >= bb[2] || pt[1] <= bb[1] || pt[1] >= bb[3] {
+                return false;
+            }
+            let o = &obstacles_2x[k];
+            (0..o.len()).all(|i| cross128(o[i], o[(i + 1) % o.len()], pt) > 0)
+        };
         let mut segs: Vec<(Pt, Pt)> = Vec::new();
-        for ring in std::iter::once(&outer_2x).chain(holes_2x.iter()).chain(obstacles_2x.iter()) {
+        let rings: Vec<(&Vec<Pt>, Option<usize>)> = std::iter::once((&outer_2x, None))
+            .chain(holes_2x.iter().map(|h| (h, None)))
+            .chain(obstacles_2x.iter().enumerate().map(|(k, o)| (o, Some(k))))
+            .collect();
+        for (ring, src) in rings {
             for i in 0..ring.len() {
-                segs.push((ring[i], ring[(i + 1) % ring.len()]));
+                let (pa, pb) = (ring[i], ring[(i + 1) % ring.len()]);
+                let inside = (0..obstacles_2x.len()).any(|k| Some(k) != src && strictly_in(pa, k) && strictly_in(pb, k));
+                if !inside {
+                    segs.push((pa, pb));
+                }
             }
         }
+        let t_ov = std::time::Instant::now();
         let ov = LevelOverlay::build(&segs, |sx, sy| {
             let in_r = point_in_ring_rat(sx, sy, &outer_2x) == Some(true)
                 && holes_2x.iter().all(|h| point_in_ring_rat(sx, sy, h) == Some(false));
             if !in_r {
                 return Ok((None, None));
             }
-            let free = obstacles_2x.iter().all(|o| point_in_ring_rat(sx, sy, o) == Some(false));
+            // bbox reject in f64 with a 1-unit margin (exact test only for nearby obstacles; L0.9, CE5)
+            let (fx, fy) = (sx.to_f64(), sy.to_f64());
+            let free = obstacles_2x.iter().zip(obs_bb.iter()).all(|(o, bb)| {
+                fx < bb[0] as f64 - 1.0
+                    || fx > bb[2] as f64 + 1.0
+                    || fy < bb[1] as f64 - 1.0
+                    || fy > bb[3] as f64 + 1.0
+                    || point_in_ring_rat(sx, sy, o) == Some(false)
+            });
             Ok((if free { Some(0) } else { None }, None))
         })?;
+        if std::env::var_os("STRATA_PROFILE").is_some() {
+            eprintln!("[profile] {} F_c overlay: {} segs, {} faces, {:?}", room.id, segs.len(), ov.faces.len(), t_ov.elapsed());
+        }
         if ov.faces.is_empty() {
             empty_fc_rooms.push(room.id.clone());
             return Ok(());
@@ -2642,6 +2676,7 @@ fn build_continuous_claims_fc(
             }
         }
 
+        let t_cov = std::time::Instant::now();
         let claim = if let Some(sub_scale) = chosen_sub_scale {
             build_fc_cover_sub(
                 room,
@@ -2672,6 +2707,9 @@ fn build_continuous_claims_fc(
                 &comp.nodes,
             )?
         };
+        if std::env::var_os("STRATA_PROFILE").is_some() {
+            eprintln!("[profile] {} cover: {} leaves, {:?}", room.id, claim["leaf_count"], t_cov.elapsed());
+        }
         out_claims.push(claim);
     }
     Ok(())
@@ -2693,7 +2731,7 @@ fn build_fc_cover_sub(
     comp_nodes_2x: &[(usize, Pt, u128, u128)],
 ) -> Res<V> {
     const TOL_UNITS: u128 = 1500;
-    const MAX_LEAVES: usize = 2048;
+    const MAX_LEAVES: usize = 8192;
 
     let s64 = sub_scale as i64;
     let s128 = sub_scale as u128;
@@ -2749,6 +2787,10 @@ fn build_fc_cover_sub(
         let mut best_node = 0usize;
         let mut best_wh = 0u128;
         for (clo, chi, sh, uid, u_sub) in cands {
+            // sorted by clo and chi >= clo: nothing later can improve either bound (L0.9, CE5)
+            if best_hi != u128::MAX && clo >= best_hi {
+                break;
+            }
             if clo >= best_lo && chi >= best_hi {
                 continue;
             }
@@ -2771,7 +2813,34 @@ fn build_fc_cover_sub(
         Ok(info)
     };
 
-    let mut tri_bounds = |t: [Pt; 3]| -> Res<(u128, u128)> {
+    // L0.9 (CE5) cone bound: if a graph node w sees every vertex of T in F_c and no boundary / obstacle vertex lies
+    // strictly inside a fan triangle (w, t_i, t_j), then conv(w, T) lies in F_c, every x in T reaches w straight, and
+    // |x - w| is convex, so sup over T of hi(w) + |x - w| is attained at a vertex. Re-checked by the verifier.
+    let ring_pts: Vec<Pt> = outer_sub.iter().chain(holes_sub.iter().flatten()).chain(obs_sub.iter().flatten()).copied().collect();
+    let node_at: Map<usize, (Pt, u128)> = room_nodes.iter().map(|&(uid, p, _, h)| (uid, (p, h))).collect();
+    let fan_clear = |w: Pt, t: &[Pt; 3]| -> bool {
+        let (mut x0, mut x1, mut y0, mut y1) = (w[0], w[0], w[1], w[1]);
+        for p in t {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+        }
+        for &v in &ring_pts {
+            if v[0] <= x0 || v[0] >= x1 || v[1] <= y0 || v[1] >= y1 {
+                continue;
+            }
+            for i in 0..3 {
+                let (a, b) = (t[i], t[(i + 1) % 3]);
+                let (d1, d2, d3) = (cross128(w, a, v), cross128(a, b, v), cross128(b, w, v));
+                if (d1 > 0 && d2 > 0 && d3 > 0) || (d1 < 0 && d2 < 0 && d3 < 0) {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let mut tri_bounds = |t: [Pt; 3]| -> Res<(u128, u128, Option<usize>)> {
         let vs = [eval_pt(t[0])?, eval_pt(t[1])?, eval_pt(t[2])?];
         let mut u_min = u128::MAX;
         let mut l_max = 0u128;
@@ -2785,24 +2854,40 @@ fn build_fc_cover_sub(
             }
             u_min = u_min.min(vs[i].hi + max_seg);
         }
-        Ok((u_min, l_max))
+        let mut cone = None;
+        let mut ws: Vec<usize> = vs.iter().map(|v| v.witness_node).collect();
+        ws.sort_unstable();
+        ws.dedup();
+        for w in ws {
+            let (wp, wh) = node_at[&w];
+            let uc = wh + t.iter().map(|&q| seg_bracket_sub(q, wp, s128).1).max().unwrap();
+            if uc < u_min
+                && t.iter().all(|&q| q == wp || fc_visible_sub(&outer_sub, &holes_sub, &obs_sub, q, wp))
+                && fan_clear(wp, &t)
+            {
+                u_min = uc;
+                cone = Some(w);
+            }
+        }
+        Ok((u_min, l_max, cone))
     };
 
     let mut pq: BinaryHeap<TriState> = BinaryHeap::new();
-    let mut frozen: Vec<(u128, [Pt; 3])> = Vec::new();
+    let mut frozen: Vec<(u128, [Pt; 3], Option<usize>)> = Vec::new();
     let mut max_lo = 0u128;
     let mut uid_seq = 0usize;
 
     for tr in base_tris_rat {
         let t = [to_sub(&tr[0])?, to_sub(&tr[1])?, to_sub(&tr[2])?];
-        let (u, l) = tri_bounds(t)?;
+        let (u, l, cone) = tri_bounds(t)?;
         max_lo = max_lo.max(l);
-        pq.push(TriState { u, uid: uid_seq, tri: t });
+        pq.push(TriState { u, uid: uid_seq, tri: t, cone });
         uid_seq += 1;
     }
 
     while let Some(top) = pq.peek() {
-        if pq.len() + frozen.len() >= MAX_LEAVES {
+        // MAX_LEAVES is a refinement budget on top of the base triangulation (L0.9, CE5: a 64-column F_c starts above 2048)
+        if pq.len() + frozen.len() >= base_tris_rat.len() + MAX_LEAVES {
             break;
         }
         let frozen_max = frozen.iter().map(|x| x.0).max().unwrap_or(0);
@@ -2827,14 +2912,14 @@ fn build_fc_cover_sub(
         let sx = t[i][0] as i128 + t[j][0] as i128;
         let sy = t[i][1] as i128 + t[j][1] as i128;
         if sx % 2 != 0 || sy % 2 != 0 {
-            frozen.push((ts.u, t));
+            frozen.push((ts.u, t, ts.cone));
             continue;
         }
         let m: Pt = [(sx / 2) as i64, (sy / 2) as i64];
         for c in [[t[i], m, t[k]], [m, t[j], t[k]]] {
-            let (cu, cl) = tri_bounds(c)?;
+            let (cu, cl, cone) = tri_bounds(c)?;
             max_lo = max_lo.max(cl);
-            pq.push(TriState { u: cu, uid: uid_seq, tri: c });
+            pq.push(TriState { u: cu, uid: uid_seq, tri: c, cone });
             uid_seq += 1;
         }
     }
@@ -2847,8 +2932,11 @@ fn build_fc_cover_sub(
         .unwrap_or(0);
     let converged = hi_cont.saturating_sub(max_lo) <= TOL_UNITS;
 
-    let mut all_leaves: Vec<[Pt; 3]> = pq.into_iter().map(|x| x.tri).chain(frozen.into_iter().map(|x| x.1)).collect();
-    all_leaves.sort();
+    let mut all_leaves_c: Vec<([Pt; 3], Option<usize>)> =
+        pq.into_iter().map(|x| (x.tri, x.cone)).chain(frozen.into_iter().map(|x| (x.1, x.2))).collect();
+    all_leaves_c.sort();
+    let leaf_cones: Vec<Option<usize>> = all_leaves_c.iter().map(|x| x.1).collect();
+    let all_leaves: Vec<[Pt; 3]> = all_leaves_c.into_iter().map(|x| x.0).collect();
 
     let mut pt_index: Map<Pt, usize> = Map::new();
     for t in &all_leaves {
@@ -2914,6 +3002,7 @@ fn build_fc_cover_sub(
         "leaf_count": leaves_json.len(),
         "worst_pt_sub": worst_pt_sub,
         "leaves": leaves_json,
+        "leaf_cones": leaf_cones,
         "vertices": vertices_json,
     }))
 }
@@ -2934,7 +3023,7 @@ fn build_fc_cover_rat(
     comp_nodes_2x: &[(usize, Pt, u128, u128)],
 ) -> Res<V> {
     const TOL_UNITS: u128 = 1500;
-    const MAX_LEAVES: usize = 2048;
+    const MAX_LEAVES: usize = 8192;
 
     let to_rpt_ring = |ring: &[Pt]| -> Vec<RPt> {
         ring.iter()

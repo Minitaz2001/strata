@@ -842,6 +842,10 @@ def _verify_continuous_claim(
         all_rings = [outer_sub] + holes_sub
 
         nv = len(v_pts_i)
+        leaf_cones = cc.get("leaf_cones")
+        if leaf_cones is not None and (not isinstance(leaf_cones, list) or len(leaf_cones) != len(leaves)):
+            return False, f"continuous claim {room} leaf_cones length mismatch", Fraction(0)
+        cone_ring_pts = [p for ring in [outer_sub] + holes_sub + obs_sub for p in ring]
         tris_r: list[tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction], tuple[Fraction, Fraction]]] = []
         for li, lf in enumerate(leaves):
             if not isinstance(lf, list) or len(lf) != 3 or not all(_is_int(x) and 0 <= x < nv for x in lf):
@@ -878,6 +882,27 @@ def _verify_continuous_claim(
                 v_his[lf[i]] + max(_seg_bracket_sub(tri_pts[i], tri_pts[j], scale, sub_scale)[1] for j in range(3) if j != i)
                 for i in range(3)
             )
+            cone = leaf_cones[li] if leaf_cones is not None else None
+            if cone is not None:
+                # L0.9 cone bound: w sees all of T (conv(w, T) in F_c), so sup_T hi(w) + |x - w| is at a vertex
+                if not _is_int(cone) or cone not in node_map_i:
+                    return False, f"continuous claim {room} leaf {li} bad cone node", Fraction(0)
+                wp = node_map_i[cone]
+                if not all(q == wp or _fc_visible(outer_sub, holes_sub, obs_sub, q, wp) for q in tri_pts):
+                    return False, f"continuous claim {room} leaf {li} cone node does not see the leaf", Fraction(0)
+                xs = [wp[0]] + [q[0] for q in tri_pts]
+                ys = [wp[1]] + [q[1] for q in tri_pts]
+                x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+                for v in cone_ring_pts:
+                    if not (x0 < v[0] < x1 and y0 < v[1] < y1):
+                        continue
+                    for ei in range(3):
+                        a_, b_ = tri_pts[ei], tri_pts[(ei + 1) % 3]
+                        d1, d2, d3 = _cross(wp, a_, v), _cross(a_, b_, v), _cross(b_, wp, v)
+                        if (d1 > 0 and d2 > 0 and d3 > 0) or (d1 < 0 and d2 < 0 and d3 < 0):
+                            return False, f"continuous claim {room} leaf {li} cone fan contains a boundary vertex", Fraction(0)
+                u_cone = node_hi[cone] + max(_seg_bracket_sub(q, wp, scale, sub_scale)[1] for q in tri_pts)
+                u_tri = min(u_tri, u_cone)
             if u_tri > hi_c:
                 return False, f"continuous claim {room} leaf {li} U(T)={u_tri} > hi={hi_c}", Fraction(0)
             tris_r.append((v_pts_r[lf[0]], v_pts_r[lf[1]], v_pts_r[lf[2]]))

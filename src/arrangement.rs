@@ -35,15 +35,28 @@ fn on_seg_int(a: Pt, b: Pt, p: Pt) -> bool {
 pub fn node_segments(segs: &[(Pt, Pt)]) -> Vec<(RPt, RPt)> {
     let n = segs.len();
     let mut cuts: Vec<Set<RPt>> = segs.iter().map(|&(a, b)| [rpt(a), rpt(b)].into_iter().collect()).collect();
-    for i in 0..n {
-        let (a, b) = segs[i];
-        for (j, &(c, d)) in segs.iter().enumerate() {
-            if i == j {
+    // L0.9: x-sorted sweep over bounding boxes (each unordered pair once) instead of all ordered pairs
+    let bb: Vec<[i64; 4]> = segs.iter().map(|&(a, b)| [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| bb[i][0]);
+    for oi in 0..n {
+        let i = order[oi];
+        for &j in &order[oi + 1..] {
+            if bb[j][0] > bb[i][2] {
+                break;
+            }
+            if bb[j][1] > bb[i][3] || bb[j][3] < bb[i][1] {
                 continue;
             }
+            let ((a, b), (c, d)) = (segs[i], segs[j]);
             for p in [c, d] {
                 if on_seg_int(a, b, p) {
                     cuts[i].insert(rpt(p));
+                }
+            }
+            for p in [a, b] {
+                if on_seg_int(c, d, p) {
+                    cuts[j].insert(rpt(p));
                 }
             }
             let d1 = cross128(a, b, c);
@@ -54,7 +67,8 @@ pub fn node_segments(segs: &[(Pt, Pt)]) -> Vec<(RPt, RPt)> {
                 let t = BigRat::new(BigInt::from_i128(d3), BigInt::from_i128(d3 - d4));
                 let x = &r(a[0]) + &(&t * &r(b[0] - a[0]));
                 let y = &r(a[1]) + &(&t * &r(b[1] - a[1]));
-                cuts[i].insert((x, y));
+                cuts[i].insert((x.clone(), y.clone()));
+                cuts[j].insert((x, y));
             }
         }
     }
@@ -152,9 +166,19 @@ impl LevelOverlay {
         let mut verts = Vec::new();
         let mut vmap: Map<RPt, usize> = Map::new();
         let mut ys_at: Vec<Vec<BigRat>> = Vec::with_capacity(xs.len());
+        // L0.9: sweep in x; `segs` is sorted lexicographically, so a[0] <= b[0] and segments enter in a[0] order
+        let mut by_left: Vec<usize> = (0..segs.len()).collect();
+        by_left.sort_by_key(|&k| segs[k].0[0]);
+        let mut next = 0usize;
+        let mut active: Vec<usize> = Vec::new();
         for x in &xs {
+            while next < by_left.len() && &r(segs[by_left[next]].0[0]) <= x {
+                active.push(by_left[next]);
+                next += 1;
+            }
+            active.retain(|&k| x <= &r(segs[k].1[0]));
             let mut ys: Set<BigRat> = Set::new();
-            for &(a, b) in &segs {
+            for &(a, b) in active.iter().map(|&k| &segs[k]) {
                 if a[0] == b[0] {
                     if &r(a[0]) == x {
                         ys.insert(r(a[1]));
@@ -178,10 +202,17 @@ impl LevelOverlay {
         let mut ov = LevelOverlay { verts, vmap, edges: Map::new(), faces: Vec::new(), xs, ys_at };
         let two = BigRat::from_i128(2);
         let four = BigRat::from_i128(4);
+        let mut next = 0usize;
+        let mut active: Vec<usize> = Vec::new();
         for i in 0..ov.xs.len().saturating_sub(1) {
             let (x0, x1) = (ov.xs[i].clone(), ov.xs[i + 1].clone());
+            while next < by_left.len() && r(segs[by_left[next]].0[0]) <= x0 {
+                active.push(by_left[next]);
+                next += 1;
+            }
+            active.retain(|&k| x1 <= r(segs[k].1[0]));
             let mut slab: Vec<SlabSeg> = Vec::new();
-            for &(a, b) in &segs {
+            for &(a, b) in active.iter().map(|&k| &segs[k]) {
                 if a[0] != b[0] && r(a[0]) <= x0 && x1 <= r(b[0]) {
                     slab.push(SlabSeg { yl: y_at(a, b, &x0), yr: y_at(a, b, &x1) });
                 }
