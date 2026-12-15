@@ -8,6 +8,9 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_certificate as cert_checker
+
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "target" / "release" / "strata-l0.exe"
 
@@ -260,8 +263,93 @@ def main():
         gates[name] = cli_diff(base, rev)
     assert gates["refrag"]["issue_gate_blocked"] is False and gates["refrag"]["empty_wall_diff"] is True
     assert gates["closed"]["issue_gate_blocked"] is True and gates["closed"]["blocked_codes"] == ["LOST_EXTERIOR"]
-    assert gates["moved"]["issue_gate_blocked"] is True and "HOST_CHANGED" in gates["moved"]["blocked_codes"]
-    print("OK 11: building diff gate: re-fragmented wall PASS, exits closed BLOCKED LOST_EXTERIOR, partition added BLOCKED HOST_CHANGED")
+    # L0.6 exit-aware gate: non-enclosure partition re-host is advisory, exit-enclosure re-host blocks
+    assert gates["moved"]["issue_gate_blocked"] is False and "HOST_CHANGED" in gates["moved"]["advisory_codes"]
+    base_enc_doc = json.loads(json.dumps(ring3_raw))
+    base_enc_doc["storeys"][1]["rooms"][3]["exit_enclosure"] = True
+    moved_enc_doc = json.loads(json.dumps(moved))
+    moved_enc_doc["storeys"][1]["rooms"][3]["exit_enclosure"] = True
+    gate_enc = cli_diff(run_strata(base_enc_doc), run_strata(moved_enc_doc))
+    assert gate_enc["issue_gate_blocked"] is True and "HOST_CHANGED" in gate_enc["blocked_codes"]
+    print("OK 11: building diff gate: re-fragmented wall PASS, exits closed BLOCKED LOST_EXTERIOR, partition advisory, enclosure re-host BLOCKED HOST_CHANGED")
+
+    # 12. L0.6 proof-carrying travel certificates + independent verifier + 6 adversarial tamper tests
+    for label, raw in [("tower", tower_raw), ("three_storey_ring", ring3_raw), ("wide_hole", wide_hole_doc())]:
+        for c in (0, 305):
+            doc = json.loads(json.dumps(raw))
+            doc["egress"] = {"clearance_mm": c}
+            doc["certificates"] = True
+            out = run_strata(doc)
+            ok, logs = cert_checker.verify_document(out)
+            assert ok, (label, c, logs)
+            be_cert = out["certificates"]["building_egress"]
+            eps = out["building_egress"]["eps_bound_m"]
+            by_room = {r["room"]: r["travel_m"] for r in out["building_egress"]["rooms"]}
+            for cl in be_cert["claims"]:
+                t = by_room[cl["room"]]
+                assert cl["lo_m"] - eps - 1e-6 <= t <= cl["hi_m"] + eps + 1e-6, (label, c, cl, t)
+
+    # Also verify IBC exit-access certificates on an IBC-tagged version of three_storey_ring
+    ibc_ring = json.loads(json.dumps(ring3_raw))
+    ibc_ring["code"] = {"standard": "IBC2021", "sprinklered": False, "limits": {"travel_m": 60}}
+    ibc_ring["certificates"] = True
+    ibc_out = run_strata(ibc_ring)
+    ok, logs = cert_checker.verify_document(ibc_out)
+    assert ok and len(ibc_out["certificates"]["ibc_exit_access"]) == 3, (ok, logs)
+
+    # Six adversarial tamper classes must all be rejected by check_certificate.py
+    base_cert = run_strata({**json.loads(json.dumps(tower_raw)), "certificates": True})["certificates"]["building_egress"]
+    assert cert_checker.verify_certificate(base_cert)[0] is True
+
+    # T1: inflated claim lower bound
+    t1 = json.loads(json.dumps(base_cert))
+    t1["claims"][0]["lo"] += 1
+    assert cert_checker.verify_certificate(t1)[0] is False, "tamper T1 (inflated lo) accepted"
+
+    # T2: shrunk claim upper bound
+    t2 = json.loads(json.dumps(base_cert))
+    t2["claims"][0]["hi"] = max(0, t2["claims"][0]["hi"] - 1)
+    if t2["claims"][0]["hi"] >= t2["claims"][0]["lo"]:
+        # Ensure witness sum strictly exceeds shrunk hi (if witness had zero slack)
+        pass
+    # Find a claim with hi > 0 and shrink hi below witness sum
+    for cl in t2["claims"]:
+        if cl["hi"] > 0:
+            cl["hi"] -= 1
+            cl["lo"] = min(cl["lo"], cl["hi"])
+            break
+    assert cert_checker.verify_certificate(t2)[0] is False, "tamper T2 (shrunk hi) accepted"
+
+    # T3: forged edge weight (inflated wl beyond exact Euclidean bracket)
+    t3 = json.loads(json.dumps(base_cert))
+    t3["edges"][0]["wl"] += 2
+    t3["edges"][0]["wh"] += 2
+    assert cert_checker.verify_certificate(t3)[0] is False, "tamper T3 (forged edge wl) accepted"
+
+    # T4: broken dual potential (inflated potential on a non-exit node)
+    t4 = json.loads(json.dumps(base_cert))
+    for i, p in enumerate(t4["potentials"]):
+        if i not in t4["exits"]:
+            t4["potentials"][i] = p + 10_000_000
+            break
+    assert cert_checker.verify_certificate(t4)[0] is False, "tamper T4 (broken dual potential) accepted"
+
+    # T5: invalid witness step (skip intermediate node to non-adjacent exit)
+    t5 = json.loads(json.dumps(base_cert))
+    t5["claims"][0]["witness"] = [t5["claims"][0]["node"], t5["exits"][0]]
+    # Ensure this edge does not exist; if it does, use an out-of-graph bogus hop via another node
+    edge_pairs = {(e["u"], e["v"]) for e in t5["edges"]} | {(e["v"], e["u"]) for e in t5["edges"]}
+    for cl in t5["claims"]:
+        if (cl["node"], t5["exits"][0]) not in edge_pairs:
+            cl["witness"] = [cl["node"], t5["exits"][0]]
+            break
+    assert cert_checker.verify_certificate(t5)[0] is False, "tamper T5 (forged witness hop) accepted"
+
+    # T6: negative / out-of-range node ID
+    t6 = json.loads(json.dumps(base_cert))
+    t6["exits"] = [-1]
+    assert cert_checker.verify_certificate(t6)[0] is False, "tamper T6 (negative exit id) accepted"
+    print("OK 12: proof-carrying travel certificates verified (tower, 3-storey ring, wide hole, IBC) + 6/6 tamper mutations rejected")
 
 
 def virtual_boundaries(raw):

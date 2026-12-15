@@ -1,0 +1,155 @@
+# Strata Schema Reference (L0.6)
+
+All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers match `[A-Za-z0-9_.-]{1,64}` and cannot be `"OUT"`.
+
+---
+
+## 1. Input: `building/1`
+
+```json
+{
+  "schema": "building/1",
+  "vertices": { "v0": [0, 0], "v1": [8000, 0], "...": [0, 6000] },
+  "storeys": [ ... ],
+  "stairs": [ ... ],
+  "egress": { ... },
+  "code": { ... },
+  "thermal": { ... },
+  "scene": false,
+  "certificates": false
+}
+```
+
+### `storeys[]`
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `string` | Unique storey id (e.g. `"L1"`). |
+| `z_mm` | `i64` | Floor elevation (mm). Must stack contiguously: `storeys[k+1].z_mm == storeys[k].z_mm + storeys[k].height_mm`. |
+| `height_mm` | `i64` | Floor-to-floor height (mm), `> 0`. |
+| `slope` | `[f64, f64]` (opt) | Affine roof slope `(dz/dx, dz/dy)`; only allowed nonzero on the top storey. |
+| `rooms[]` | `array` | Non-overlapping simple polygons; optional holes and IBC tags. |
+| `doors[]` | `array` | Openings lying strictly on a wall between `rooms[0]` and `rooms[1]` (or `"OUT"`). |
+| `virtual` | `[[string, string]]` (opt) | Pairs of adjacent rooms joined by an open-plan (no wall) boundary. |
+
+### `storeys[].rooms[]`
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `string` | Globally unique room id across all storeys. |
+| `loop` | `string[]` | Vertex ids forming a simple polygon (CCW or CW; normalized internally). |
+| `holes[]` | `{ "kind": "courtyard"\|"shaft"\|"atrium", "loop": string[] }` (opt) | Simple rings strictly inside `loop` with no edge overlap or nesting. |
+| `egress_sources` | `[i64, i64][]` (opt) | Explicit occupant source points in mm (overrides default corner/dense sources). |
+| `exit_enclosure` | `bool` (opt) | Marks the room as part of a rated exit enclosure (e.g. stair shaft). |
+| `occupancy` | `string` (opt) | Free-text IBC occupancy group label (e.g. `"R-2"`, `"M"`, `"B"`). |
+| `tenancy` | `string` (opt) | Tenant / dwelling unit id. Egress may only traverse the room's own tenancy and untagged (`tenancy: null`) common rooms (IBC 1016.2). |
+| `occupiable` | `bool` (opt) | Default `true` (except `exit_enclosure` rooms, which are excluded from occupiable space). Set `false` for closets/shafts/mechanical spaces. |
+| `load_factor` / `load_factor_m2` | `number` (opt) | IBC 1004.5 area per occupant in m² (`> 0`). Parsed from its shortest decimal representation as an exact rational. |
+| `load_factor_ft2` | `number` (opt) | IBC 1004.5 area per occupant in ft² (`> 0`). Converted exactly via `1 ft² = 0.09290304 m²`. Mutually exclusive with `load_factor`. |
+
+### `storeys[].doors[]`
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `string` | Unique door id. |
+| `a`, `b` | `string` | Vertex ids of the door endpoints along a shared wall (or exterior wall). |
+| `height` | `i64` | Door height (mm), `> 0`. |
+| `rooms` | `[string, string]` | Adjacent rooms, or `[room_id, "OUT"]` for an exterior door. |
+| `clear_width_mm` | `i64` (opt) | Explicit net clear opening width (mm), `> 0`. Used for IBC capacity and minimum width checks; falls back to `floor(door_span)` when omitted. |
+| `exit` | `object` (opt) | Only valid on exterior doors (`rooms` contains `"OUT"`). `{"kind": "public_way" \| "court" \| "yard" \| "roof", "discharge_to_public_way": bool (opt)}`. A `court`/`yard`/`roof` door is NOT an exit unless `discharge_to_public_way: true` is explicitly asserted. |
+
+### `stairs[]`
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `string` | Unique stair flight id. |
+| `rooms` | `[string, string]` | Two rooms (typically on adjacent storeys) connected by the flight. |
+| `entries` | `[[i64, i64], [i64, i64]]` | Entry/landing points in mm inside `rooms[0]` and `rooms[1]`. |
+| `nosing_length_m` | `f64` (opt) | Explicit travel length along the nosing line (m). When omitted, defaults to a labeled straight 7/11 flight lower bound. |
+| `clear_width_mm` | `i64` (opt) | Net clear stairway width (mm). When every stair in an exit-enclosure stack supplies `clear_width_mm`, IBC 1005.3.1 stairway capacity (`0.3 in = 7.62 mm / occ`) governs the stack. |
+
+### `egress` (optional)
+
+| Field | Default | Notes |
+|---|---|---|
+| `clearance_mm` | `0` | Walker clearance radius `c` in mm (`0..=5000`); modelled by the circumscribing integer octagon `K`. |
+| `portal_spacing_mm` | `500` | Open-plan (`virtual`) anchor lattice pitch in mm (`0` = L0.4 midpoint-only). |
+| `sampler` | `"holes"` | `"corners"` \| `"holes"` \| `"all"`. Dense worst-case source sampling. |
+| `sample_mm` | `500` | Dense sampling pitch in mm (`>= 50`). |
+
+### `code` (optional; activates `ibc/1` analysis)
+
+Presence of `code` OR any IBC room/door tag activates the `ibc` output block.
+
+```json
+"code": {
+  "standard": "IBC2021",
+  "sprinklered": false,
+  "limits": {
+    "travel_m": 60.96,
+    "common_path_m": 22.86,
+    "min_exits_per_storey": 2,
+    "min_exit_door_clear_width_mm": 813
+  }
+}
+```
+
+Unknown keys inside `code` or `code.limits` are rejected (`UNKNOWN_LIMIT <key>`). Limits are user-supplied; no jurisdictional code table value is silently assumed except IBC 2021 Table 1006.3.3 minimum exits by storey occupant load (`1-500: 2`, `501-1000: 3`, `>1000: 4`) when `min_exits_per_storey` is omitted and occupant load is known.
+
+### Opt-in top-level flags
+
+- `"scene": true` — adds `scene` (`strata.scene/1`) with floor/ceiling triangles, wall quads, 2LSB slab loops, stairs, and 0/305 mm egress polylines.
+- `"certificates": true` — adds `certificates` (`strata.certificates/1`) containing `building_egress` (and `ibc_exit_access[]` when `ibc` is active), each a `strata.travel_certificate/1` proof object checkable by `verify/check_certificate.py`.
+
+Both flags leave every other output key byte-identical when omitted or `false`.
+
+---
+
+## 2. Output: `ibc/1` (inside `out.ibc`)
+
+- `exit_enclosures`: list of room ids tagged `exit_enclosure: true`.
+- `enclosure_stacks[]`: connected components of exit-enclosure rooms joined by stairs or enclosure-to-enclosure doors, with `discharges_to_public_way`, `discharge_doors`, and `stair_clear_width_mm`.
+- `storeys[]`: per storey:
+  - `exits[]`: distinct exits serving the storey (either an `exit_enclosure` stack discharging to a public way without re-entering the storey's exit-access area, or a discharging exterior door). Each stack counts as **one** exit regardless of how many doors open into it.
+  - `exit_count`, `required_exits`, `required_exits_source`, `min_exits_accessible`, `occupant_load`, `occupant_load_complete`.
+  - `max_exit_access_travel_m`, `max_common_path_m`, `eps_bound_m`.
+  - `remoteness`: exact squared integers `separation_sq_mm2`, `diagonal_sq_mm2`, factor `k` (`2` unsprinklered, `3` sprinklered), and `ok` (`k² · sep² >= diag²`).
+  - `capacity`: `occupant_load`, `total_capacity_occupants`, `ok_width`, `loss_rule_applies`, `ok_loss_of_one_exit` (IBC 1005.5), `doors_below_min_width`.
+  - `unreachable`, `through_tenancy`, `non_exit_exterior_doors`, `enclosure_doors_not_exits`.
+  - `predicates`: `{exits, remoteness, travel, common_path, capacity, tenancy}`, each `"pass" | "fail" | "undecided" | "na"`.
+- `rooms[]`: per occupiable room: `exit_access_travel_m`, `nearest_exit`, `exits_accessible`, `two_way`, `common_path_m`, `occupant_load`, `unrestricted_travel_m` (when tenancy tags are present).
+- `pass`, `failing_codes[]`, `warnings[]`, `interpretation`.
+
+---
+
+## 3. Output: `strata.travel_certificate/1`
+
+Integer scale `scale = 2_000_000` (1 unit = `0.5 µm`).
+
+| Field | Meaning |
+|---|---|
+| `node_count` | Number of graph vertices (room nodes + virtual exit node + any dense worst-case source nodes). |
+| `exits` | Indices of virtual exit nodes (potential `0`). |
+| `nodes[]` | `{id, room, storey, pt_2x_mm}` (coordinates doubled so portal anchors are exact integers; `null` on virtual exit). |
+| `edges[]` | `{u, v, kind: "vis"\|"throat"\|"exit"\|"stair", wl, wh, ...}` with exact brackets `wl / scale <= true_len <= wh / scale`. |
+| `potentials[]` | Non-negative integer dual potentials `p[v]` satisfying `|p[u] - p[v]| <= wl` on every edge and `p[x] == 0` for `x in exits`. |
+| `claims[]` | Per reachable room: `{room, storey, node, lo, hi, lo_m, hi_m, travel_m, witness}` with `lo <= p[node]` and witness edge upper-bound sum `<= hi`. |
+
+Verify independently (zero third-party dependencies):
+```powershell
+python verify/check_certificate.py compiled_output.json
+```
+
+---
+
+## 4. Diff & Issue Gate: `diff/1` -> `strata.diff/1`
+
+Invoke via CLI (`strata-l0 --diff rev_a_out.json rev_b_out.json`) or `compile({"schema": "diff/1", "before": rev_a, "after": rev_b})`.
+
+- **Wall diff** is computed per storey on canonical integer lines `(nx, ny, offset)` and coalesced across equal-host intervals, so T-junction wall splits produce `empty_wall_diff: true`.
+- **Blocking codes (`issue_gate_blocked = true`):**
+  - `LOST_EXTERIOR` — a room lost its exterior route (`hops -> null`).
+  - `HOST_CHANGED` — ONLY when a wall belonging to an `exit_enclosure` room changed host. Non-enclosure partition re-hosts are reported under `advisory_codes`.
+  - IBC regression flips (`pass -> fail` or `pass -> undecided`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
+- **Advisory codes (`issue_gate_blocked` stays `false`):**
+  - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (failure already present in `before`).

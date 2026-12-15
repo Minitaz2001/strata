@@ -649,8 +649,8 @@ function gateState() {
   if (S.kind === "boxes") return { cls: "na", big: "N/A", sub: "the box backend has no plan wall lines, so strata.diff/1 does not apply" };
   if (!S.diff || S.diff.error) return { cls: "na", big: "—", sub: S.diff ? S.diff.error : "" };
   if (S.diff.issue_gate_blocked) return { cls: "bad", big: "BLOCKED: " + S.diff.blocked_codes.join(" / "), sub: `${S.diff.regressions.length} regression(s) vs the preset baseline` };
-  const hop = S.diff.regressions.length;
-  return { cls: "ok", big: "PASS", sub: hop ? `${hop} advisory regression(s) (HOP_INCREASE); no lost exits, no host changes` : "no regressions vs the preset baseline" };
+  const adv = S.diff.advisory_codes || [];
+  return { cls: "ok", big: "PASS", sub: adv.length ? `advisory: ${adv.join(" / ")}; no blocking exit or enclosure regressions` : "no regressions vs the preset baseline" };
 }
 function homologyOf() {
   const o = S.out;
@@ -794,7 +794,7 @@ function scenarios() {
     list.push({ t: "Close every exit (expect LOST_EXTERIOR)", run: () => { doorsOf(S.edited).filter((d) => d.rooms.includes("OUT")).forEach((d) => S.closed.add(d.id)); } });
   }
   if (S.key === "three_storey_ring") {
-    list.push({ t: "Split L2 West (expect HOST_CHANGED)", run: () => {
+    list.push({ t: "Split L2 West (expect advisory HOST_CHANGED)", run: () => {
       const d = S.edited;
       Object.assign(d.vertices, { m0: [6000, 6000], m1: [6000, 12000], gw0: [6000, 8000], gw1: [6000, 9000] });
       const st = d.storeys[1];
@@ -920,8 +920,9 @@ function selftest() {
         if (S.diff.issue_gate_blocked || !wallSummary(S.diff).empty) fail(`${p.key} re-fragmentation not invariant`);
         if (p.key === "three_storey_ring") {
           S.edited = clone(S.base); scenarios()[2].run(); recompute();
-          r.split = S.diff.blocked_codes;
-          if (!S.diff.blocked_codes.includes("HOST_CHANGED")) fail("split did not raise HOST_CHANGED");
+          const adv = S.diff.advisory_codes || [];
+          r.split = { blocked: S.diff.issue_gate_blocked, advisory: adv };
+          if (S.diff.issue_gate_blocked || !adv.includes("HOST_CHANGED")) fail("non-enclosure split should be advisory HOST_CHANGED");
         }
       }
     } catch (e) { fail(`${p.key}: ${e.message}`); }

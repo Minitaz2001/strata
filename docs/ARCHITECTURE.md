@@ -1,11 +1,11 @@
-# Strata architecture (L0.5)
+# Strata architecture (L0.6)
 
-Strata compiles a building description into an exact cell complex, then answers questions about that one object: topology, slab interfaces, thermal balance, egress, and what changed between two revisions. Topology never touches floating point. Floats appear only where the output is a physical measurement (lengths, areas in m², temperatures), and every such float is either a correctly rounded conversion of an exact value or carries an explicit error bound.
+Strata compiles a building description into parallel exact geometric structures (storey cell complexes, pairwise 2LSB slab partitions, level overlays, clearance visibility graphs, and canonical-line wall maps) and cross-checks them against one glued integer/rational cell complex `(B1, B2, B3)` by exact equalities (`d² = 0`, overlay area == 2LSB area == room area as `BigRat` equalities). Topology never touches floating point. Floats appear only in physical measurements, and egress distances can emit integer dual/primal certificates verified independently without trusting the kernel.
 
 ## 1. Compilation pipeline
 
 ```
- building/1 JSON ──► parse + range gates (|x| <= 1e6 mm, ids, typed holes)
+ building/1 JSON ──► parse + range gates (|x| <= 1e6 mm, ids, typed holes, code/tags)
         │
         ▼
  per storey ─────────────────────────────────────────────────────────────────────────┐
@@ -16,7 +16,7 @@ Strata compiles a building description into an exact cell complex, then answers 
    CW cells               simple room -> 1 prism; room with holes -> keyhole bridges  │
                           + exact ear-clipping -> triangular prisms (3-balls)         │
    (B1,B2,B3) per storey  verify_complex: Z d²=0, unit ±1, rank F2 == rank Fp         │
-   doors                  traced along wall fragments (HOST_CHANGED / DETACHED)       │
+   doors                  traced along wall fragments (exit tags, clear widths)       │
    open-plan portals      maximal collinear runs of `virtual` shared wall             │
  ────────────────────────────────────────────────────────────────────────────────────┘
         │
@@ -31,167 +31,102 @@ Strata compiles a building description into an exact cell complex, then answers 
                           checked: d²=0, unit ±1, F2==Fp, overlay areas == room areas
                           == 2LSB interface areas (BigRat equality, not tolerance)
         │
-        ├──► thermal      one conductance Laplacian: walls, doors, virtual, 2LSB slabs, ground, roof
-        ├──► egress       per-room clearance visibility graphs stitched through portals + stairs
-        ├──► scene        (opt-in) renderable buffers from the same exact structures
-        └──► diff         strata.diff/1 on canonical integer lines (per storey for buildings)
+        ├──► thermal      sparse conductance Laplacian (walls, doors, virtual, 2LSB, ground, roof)
+        ├──► egress       per-room exact i128 clearance visibility graphs stitched via portals + stairs
+        ├──► ibc/1        (opt-in) exit-enclosure stacks, exit-access travel, block-cut common path,
+        │                 exact integer remoteness, exact rational occupant load & capacity
+        ├──► certificates (opt-in) strata.travel_certificate/1 dual potentials + primal witnesses
+        ├──► scene        (opt-in) strata.scene/1 renderable buffers from the same exact structures
+        └──► diff         strata.diff/1 on canonical integer lines + exit-aware / IBC regression gate
 ```
-
-The box backend (`rooms[].boxes`) and the `prism/1` backend (one storey, affine roof) feed the same homology, thermal and diff code. `building/1` is the multi-storey path.
 
 ## 2. Exact arithmetic and bit budgets
 
 | Quantity | Bound | Representation |
 |---|---|---|
-| input coordinate | \|x\| <= 10^6 mm < 2^20 | `i64` |
-| orientation `cross128(a,b,c)` on input points | < 2^43 | `i128` |
-| egress coordinates (doubled so portal midpoints are lattice points) | < 2^22 | `i64` |
-| clearance obstacle tests `seg_hits_open_convex` | crosses < 2^47, fraction comparisons < 2^95 | `i128` |
-| L0.5 `offset_edge_samples` (exact offset point over the common denominator m·\|n\|², m < 2^24) | numerators < 2^95 | `i128` |
-| L0.5 `portal_anchors` (lattice index arithmetic, squared step lengths) | < 2^48 | `i128` |
-| 2LSB clipped areas, overlay vertices (rational crossings), area sums | unbounded | `BigInt` / `BigRat` (`src/num.rs`, no crates) |
-| path lengths | sum of correctly rounded `sqrt` of exact integer squares | `f64` + `eps_bound_m` |
+| input coordinate | `|x| <= 10^6 mm < 2^20` | `i64` |
+| orientation `cross128(a,b,c)` on input points | `< 2^43` | `i128` |
+| egress coordinates (doubled so portal midpoints are lattice points) | `< 2^22` | `i64` |
+| L0.6 `i128` visibility (`segment_visible`, doubled midpoints `2M = A+B`, pinch bisectors) | crosses `< 2^72` | `i128` |
+| clearance obstacle tests `seg_hits_open_convex` | crosses `< 2^47`, fraction comparisons `< 2^95` | `i128` |
+| `offset_edge_samples` (exact offset point over `m·|n|²`, `m < 2^24`) | numerators `< 2^95` | `i128` |
+| `portal_anchors` (lattice index arithmetic, squared step lengths) | `< 2^48` | `i128` |
+| L0.6 travel certificate brackets (`scale = 2_000_000`, `d² · 10^6`) | `<= 3.2 × 10^19 < 2^65` | `u128` / JSON `u64` |
+| L0.6 IBC remoteness (`k² · sep² >= diag²`) & decimal-rational load factors | exact integer/rational | `i128` |
+| 2LSB clipped areas, overlay vertices (rational crossings), area sums | unbounded | `BigInt` / `BigRat` (`src/num.rs`) |
+| path lengths (`travel_m`) | sum of correctly rounded `sqrt` of exact integer squares | `f64` + `eps_bound_m` |
 
-`eps_bound_m = (n + 2) · ε · max(travel, 1)` with n graph nodes bounds the accumulated rounding of the Dijkstra sums. Every predicate that decides topology, visibility, containment or a gate is exact.
+## 3. Performance (L0.5 → L0.6, answers byte-identical)
 
-## 3. Three homology spaces
+Three hotspots identified by profiling and the research audit were eliminated in L0.6 without changing a single output bit on untagged documents:
 
-Strata reports three different objects. Mixing them up is the most common misreading of a BIM topology report, so they have separate names in the output.
+1. **Exact `i128` visibility (`src/egress.rs`):** Every midpoint in regularized visibility is a half-lattice point (`2M = A + B` integral), and pinch-vertex sector checks reduce to exact integer ray orientation instead of `1e-9` `BigRat` nudges. Differentially fuzzed against the preserved L0.5 `bigrat_reference::segment_visible` across 24,000+ random segments.
+2. **Sparse thermal solver (`src/thermal.rs`):** Replaced dense `O(N³)` Gauss–Jordan with sparse elimination, eliminating the quadratic/cubic tall-building cliff.
+3. **Indexed id maps (`src/building.rs`):** Replaced `O(N)` string scans in room/door assembly with hash lookups.
 
-```
- closed_complex            interior_solid_components        circulation_graph
- ──────────────            ─────────────────────────        ─────────────────
- the CW complex of the     rooms as nodes, joined when      rooms (+ OUT) as nodes, joined by
- glued union of CLOSED     they share a 2-cell (a wall      doors, open-plan boundaries and
- room prisms               or slab piece of positive area)  stairs
- betti [b0, b1, b2, b3]    a count                          beta0 / beta1, with and without OUT
+| Benchmark | L0.5 | L0.6 | Speedup |
+|---|---:|---:|---:|
+| `corr_48` (48-room corridor) | 53.98 s | 0.171 s | **316.4×** |
+| `rect_r64_s1` (64 rooms, 1 storey) | 21.45 s | 0.091 s | **235.4×** |
+| `rect_r64_s8` (512 rooms, 8 storeys) | 164.96 s | 0.739 s | **223.2×** |
+| `tall_r16_s256` (4,096 rooms, 256 storeys) | 76.77 s | 4.078 s | **18.8×** |
+| `bk_base` (5-storey Brooklyn walk-up, 75 rooms) | 0.130 s | 0.067 s | **1.9×** |
 
- b1 = through-loops        corner-only contact does not     closing a door changes it;
- b2 = enclosed voids       join (b0 would)                  the solid does not change
-```
+## 4. Three homology spaces
 
-Fixture values, each cross-checked against an independent voxel cubical complex in `verify/oracle.py`:
+Strata reports three distinct topological objects with separate names:
 
-| Fixture | per storey | global `closed_complex` | why |
-|---|---|---|---|
-| `courtyard_tower.json` | L1 `[1,1,0,0]` | `[1,0,0,0]` | the L2 slab caps the L1 courtyard |
-| `atrium_ring.json` | L2 `[1,1,0,0]` | `[1,0,1,0]` | the L3 roof closes the atrium into a void |
-| `three_storey_ring.json` | every storey `[1,1,0,0]` | `[1,1,0,0]` | the courtyard pierces all three storeys |
+- **`closed_complex`:** the glued CW complex of closed room prisms (`betti [b0, b1, b2, b3]`, where `b1` = through-loops and `b2` = enclosed voids). Verified against an independent voxel cubical complex: `courtyard_tower.json` `[1,0,0,0]`, `atrium_ring.json` `[1,0,1,0]`, `three_storey_ring.json` `[1,1,0,0]`.
+- **`interior_solid_components`:** rooms joined when they share a positive-area wall or slab 2-cell (corner-only contact does not join).
+- **`circulation_graph`:** rooms (+ `OUT`) joined by doors, open-plan portals, and stairs (`beta0`, `beta1`, with and without `OUT`).
 
-A per-storey verifier cannot see either transition. That is why the glued complex exists.
+## 5. Global gluing across slabs
 
-## 4. Global gluing across slabs
+Between storeys `k` and `k+1`, `LevelOverlay` nodes all segments of both floor plans and decomposes the plane into convex trapezoids tagged `(cell below, cell above)`. Shared faces become a single 2-cell glued between ceiling `k` and floor `k+1`; single-sided faces become exposed roofs or overhangs. `scene.slabs[].pieces` extracts exact boundary loops and `BigRat` areas that are asserted bit-for-bit equal to the independent Sutherland–Hodgman `compute_2lsb`.
 
-```
-  storey k+1 plan  ───┐
-                      ├─► node_segments (exact crossings, T-junctions, collinear overlaps)
-  storey k plan    ───┘            │
-                                   ▼
-                     trapezoidal decomposition at every vertex x
-                     ┌────┬──────┬───┬─────┐
-                     │ lo │ lo,up│ up│ up  │   every face is a convex disk,
-                     │    │      │   │     │   tagged (cell below, cell above)
-                     └────┴──────┴───┴─────┘
-                                   │
-              face with both tags ─┼─► ONE shared 2-cell: ceiling of k == floor of k+1
-              face with one tag   ─┴─► exposed roof (lower → OUT) or overhang (OUT → upper)
-```
+## 6. Egress, IBC Chapter 10 (`ibc/1`), and Travel Certificates
 
-Walls of both storeys are re-chained through the overlay vertices on their plane, so every 3-cell boundary closes exactly. The overlay is CW-valid by construction even where a lower ceiling minus the upper rooms would be an annulus, because each piece is a convex trapezoid.
+- **Free space:** `F_c = R ⊖ K` where `K` is the integer octagon circumscribing the clearance disk of radius `c` (exact `i128` predicates, pinch-vertex sector guard, midpoint-centred open-plan anchor lattice ensuring `d(305) >= d(0)` for every fixed point).
+- **IBC 2021 Chapter 10 (`src/ibc.rs`):**
+  - *Exit-enclosure stacks:* union-find over rooms tagged `exit_enclosure: true` joined by stairs or enclosure doors. A door from a storey's exit-access area into a stack counts as an exit iff the stack reaches a public way without re-entering that storey's exit-access area. Each stack is **one** exit regardless of door count.
+  - *Exit-access travel (1017.3) & tenancy isolation (1016.2):* per-storey visibility run stopping at exit door throats, routed only through the room's own tenancy and untagged rooms.
+  - *Common path (202 / 1006.2.1):* iterative Hopcroft–Tarjan biconnected components on the room-and-distinct-exit graph joined to a super-sink `S`. Rooms in `S`'s 2-connected block have two vertex-disjoint routes to two distinct exits (`common_path_m = 0`); other rooms measure travel to the nearest throat into that block (or to an exit).
+  - *Remoteness (1007.1.1):* exact `i128` comparison `k² · sep² >= diag²` (`k = 2` unsprinklered, `k = 3` sprinklered) pairing only points from **different** exits.
+  - *Occupant load & capacity (1004.5, 1005.3, 1005.5):* exact rational `ceil(area / load_factor)` from shortest-decimal parsing, stairway factor `7.62 mm/occ` (`0.3 in`), level door factor `5.08 mm/occ` (`0.2 in`), plus loss-of-largest-exit >= 50% check.
+- **Proof-carrying travel certificates (`strata.travel_certificate/1`):**
+  - Opt-in via `"certificates": true`. Uses exact integer scale `K = 2_000_000` (`0.5 µm`).
+  - Every visibility, throat, exit, and stair edge receives an exact bracket `[wl, wh]` via `isqrt_u128` (or exact IEEE-754 mantissa bit-shift for stair `length_m`) so `wl / K <= true_len <= wh / K`.
+  - Exact `u128` Dijkstra over `wl` produces feasible dual potentials `p[v]` (`p[exit] = 0`, `|p[u] - p[v]| <= wl` on every edge), proving `p[v] / K <= d*(v)`.
+  - Each room's worst-point witness path sums `wh` along its edges to prove `d*(v) <= hi / K`.
+  - Verified independently by [`verify/check_certificate.py`](../verify/check_certificate.py) with strict integer/range guards and geometric re-derivation of every `[wl, wh]` bracket.
 
-L0.5 reuses these overlays for rendering. `scene.slabs[].pieces` groups faces by (lower room, upper room), extracts boundary loops (outer CCW, holes CW, pinched regions as one weakly simple loop), and reports the exact area as a BigRat string that the tests require to equal the independent `compute_2lsb` value bit for bit.
+## 7. `strata.diff/1` and the exit-aware issue gate
 
-## 5. Egress (clearance configuration space)
+Walls are projected per storey onto canonical primitive integer lines `(nx, ny, offset)` and coalesced over equal-host intervals so T-junction wall splits vanish (`empty_wall_diff: true`).
 
-```
- room region R (polygon with holes)            walker body K = integer octagon ⊇ disk(c)
-            │                                              │
-            └──────────────► free space F_c = R ⊖ K ◄──────┘
-                               (implicit: each wall edge e becomes the open obstacle e ⊕ K)
-                                         │
- nodes: free bend vertices + portal approach points + stair entries + sources
- edges: exact segment-in-F_c tests (regularized cl(int F), pinch-vertex sector guard)
-                                         │
- portals:  door        midpoint throat, approach points at depth c on both sides
-           virtual     L0.5: every anchor on a midpoint-centred exact lattice grid
-           exterior    exit link to the virtual EXIT node
- stairs:   explicit nosing length, or the labeled straight-flight 7/11 lower bound
-                                         │
-                       multi-source Dijkstra from EXIT, pred → polyline
-                                         │
- L0.5 dense sampler (rooms with holes): corners ∪ free bend vertices ∪ offset edge samples
- ∪ interior lattice, each evaluated as min over visible graph nodes v of dist[v] + |s − v|
-```
+- **Blocks (`issue_gate_blocked = true`):** `LOST_EXTERIOR`, `HOST_CHANGED` on `exit_enclosure` walls, any IBC predicate flipping `pass -> fail/undecided`, or a room dropping below its storey's required accessible exit count (`LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`).
+- **Advisory (`issue_gate_blocked = false`):** non-enclosure `HOST_CHANGED` (interior partition moves, room splits/merges/renames), `HOP_INCREASE`, and `IBC_PREEXISTING_FAILURE`.
 
-Two guarantees hold by construction and are tested:
+## 8. Scene buffer (`strata.scene/1`) and WASM ABI
 
-- **Multi-portal travel never exceeds midpoint-only travel.** The midpoint is always an anchor, so the L0.4 graph is a subgraph of the L0.5 graph.
-- **For any fixed point, d(305 mm) >= d(0).** Anchor indices sit on a grid set by the segment and the pitch, never the clearance. The anchors at clearance c are therefore a subset of the anchors at 0, and every 305 mm path is a valid 0 mm path.
+`"scene": true` adds renderable floor/ceiling triangles, wall quads, 2LSB slab loops with exact `BigRat` areas, stairs, and 0/305 mm egress polylines while leaving all other keys byte-identical.
 
-Default sources differ between clearances. At 305 mm the walker's centre cannot reach a wall corner, so corner sources move inward. A room's maximum travel at 305 mm can therefore be lower than at 0 mm, and the docs and the studio say so.
+WASM exports (`src/lib.rs`, 0 imports): `input() -> *mut u8` (1 MiB buffer), `evaluate(len, full) -> usize`, `output() -> *const u8`.
 
-## 6. Scene buffer (`strata.scene/1`)
+## 9. Agent editing evidence (`bimkernel/strata/exp1`, not re-measured in L0.6)
 
-Opt-in: add `"scene": true` to any `building/1`, `prism/1` or box document. All other output keys stay byte-identical (tested).
+From `bimkernel/strata/exp1/results/results.csv` (15 synthetic duplex tasks):
+- Matched 9-task subset (`strict_core`, Strata IR Arm A vs raw IFC via IfcOpenShell Arm B): **Haiku 9/9 vs 4/9** (Fisher two-sided `p ≈ 0.03`); **Opus 9/9 vs 9/9**.
+- Full 15-task diagnostics ablation (Arm A with diagnostics vs Arm C ok/fail only): **Haiku C 14/15 vs A 13/16**; **Sonnet C 14/15 vs A 10/12**.
 
-```
-scene
-├─ kind: building | prism | boxes       units: mm       bbox: [x0,y0,z0,x1,y1,z1]
-├─ storeys[]: id, z_mm, height_mm, slope
-│   ├─ rooms[]: floor_tris (flat x,y), ceiling_tris (flat x,y,z on the roof plane),
-│   │           outline {outer, holes}, area_m2
-│   ├─ walls[]: a, b, z0, z1 [at a, at b], rooms, kind exterior | interior | virtual
-│   └─ doors[]: id, a, b, z0, z1, rooms
-├─ slabs[]: between, z_mm, pieces[]: lower, upper, area_mm2_rat, area_m2, loops, tris
-├─ stairs[]: id, a [x,y,z], b [x,y,z], length_m, nosing_source
-└─ egress { "0": {...}, "305": {...} }: max_building_travel_m, eps_bound_m,
-           unreachable_rooms, pinched_portals, rooms[]: room, travel_m, polyline [[x,y,z]]
-```
-
-Floor triangles are the CW-valid cells themselves: exact integer triangulations whose areas sum to the room area. Courtyards stay open because rooms with holes use keyhole triangles.
-
-## 7. strata.diff/1 and the issue gate
-
-```
- rev A walls ─► canonical line key (primitive integer normal, offset) ─► interval map per line
- rev B walls ─►                                                       ─► interval map per line
-                       coalesce equal-host neighbours (T-junction splits vanish)
-                                         │
-       unchanged │ host_changed │ removed │ added      + parallel-offset moved_walls
-                                         │
-   rooms: area deltas, LOST_EXTERIOR (hops → null), HOP_INCREASE (advisory)
-   issue_gate_blocked = LOST_EXTERIOR or any HOST_CHANGED     blocked_codes = [...]
-```
-
-L0.5 makes the diff building-aware. When both revisions are compiled `building/1` outputs, each storey is diffed on its own lines, because walls on different storeys can share a plan line. Rooms carry the building-wide hop count with stairs included, and the gate blocks if any storey blocks. The same call works through `compile({"schema": "diff/1", ...})`, which is what the WASM studio uses.
-
-## 8. WASM ABI
-
-```
-input()  -> *mut u8      1 MiB input buffer (first call allocates; memory may grow, so take the
-                         pointer BEFORE reading memory.buffer)
-evaluate(len, full) -> usize   runs compile() on the UTF-8 JSON in the buffer, returns output length
-output() -> *const u8    UTF-8 JSON result (or {"error": CODE})
-```
-
-No imports and no host functions. The studio embeds the release binary with custom sections stripped: 1,223,279 bytes, about 1.63 MB as base64.
-
-## 9. Agent editing vs IFC (carried over, not re-measured in L0.5)
-
-The case for a compact self-diagnosing IR came from the controlled editing benchmark in `bimkernel/strata/exp1`, which ran the same tasks with arm A on Strata's cellular IR and arm C on raw IFC through IfcOpenShell:
-
-| Model | strict_core, Strata IR | strict_core, IFC | strict_full, Strata IR | strict_full, IFC |
-|---|---|---|---|---|
-| Haiku | 81% | 44% | 75% | 22% |
-| Opus | n/a | n/a | 9/9 | n/a |
-
-`strict_core` means every visible and held-out check passes; `strict_full` adds the representation-specific perturbation checks. These figures are quoted from the L0.3 README and that study's preregistration. This sprint did not rerun them.
+The compact IR shows a modest advantage for small models on tiny `n`, while rich error diagnostics did not outperform bare ok/fail feedback in `exp1`.
 
 ## 10. Verification matrix
 
 | Layer | What | Where |
 |---|---|---|
-| Rust | 57 tests: kernel, L0.3, L0.4 adversarial suites, prism, 13 L0.5 tests | `tests/*.rs` |
-| Independent oracle | 11 checks: Shapely 2LSB, voxel Betti, path validity and clearance, multi-portal <= midpoint, brute-force worst case == analytic, scene vs Shapely, building diff gate | `verify/oracle.py` |
-| Embedded kernel | staleness (embedded wasm == target build), Node instantiation with zero imports, every fixture, diff | `studio/verify_studio.py` |
-| Real UI | headless Edge drives every preset, mode, clearance, door closure, re-fragmentation and split through the page's own code | `Strata-Studio.html?selftest=1` |
+| Rust | 68 tests: kernel, L0.3, L0.4, L0.5, prism, L0.6 (`i128` fuzz vs `BigRat`, IBC, exit-aware gate, certificates) | `tests/*.rs` |
+| Independent oracle | 12 checks: Shapely 2LSB, voxel Betti, clearance paths, monotonicity, multi-portal, dense worst case, scene vs Shapely, exit-aware gate, certificates + 6 tamper rejections | `verify/oracle.py` |
+| Standalone proof checker | Zero-dep verifier of `strata.travel_certificate/1` geometric brackets, dual potentials, primal witnesses | `verify/check_certificate.py` |
+| Practitioner acceptance | 16 revisions on a 5-storey, 75-room Brooklyn walk-up (7 regressions blocked, 9 non-blocking passed) | `strata-sprints/s3_ibc/brooklyn_ibc.py` |
+| Embedded kernel & UI | Staleness check, Node zero-import WASM harness, headless Edge end-to-end self-test | `studio/verify_studio.py` |

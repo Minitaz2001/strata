@@ -1255,8 +1255,8 @@ pub struct StairInput {
 enum Hop {
     Vis,
     Throat(Pt),
-    Exit(Pt),
-    Stair,
+    Exit(Pt, usize),
+    Stair(usize),
 }
 
 /// Length in metres between two 2x-scaled lattice points (exact integer square, rounded sqrt).
@@ -1264,6 +1264,42 @@ fn len2_m(a: Pt, b: Pt) -> f64 {
     let dx = (a[0] - b[0]) as i128;
     let dy = (a[1] - b[1]) as i128;
     len_from_sq(dx * dx + dy * dy) / 2000.0
+}
+
+/// Extra per-run facts the JSON does not carry (used by the IBC layer and the travel certificate).
+pub struct EgressRun {
+    pub json: V,
+    /// per room: index (into `portals`) of the exit portal that ends its reported worst path
+    pub exit_portal: Vec<Option<usize>>,
+    /// per room: the exact worst point (2x mm) and the graph node its path starts from
+    pub worst: Vec<Option<(Pt, usize)>>,
+    /// per room: when a dense worst-case sample beat every listed source, the sample point (2x mm)
+    /// and every graph node in the same room visible from it (used by the travel certificate)
+    pub dense_vis: Vec<Option<(Pt, Vec<usize>)>>,
+    /// the solved graph: nodes (room, 2x point), adjacency (to, f64 weight, edge kind), dist, pred
+    pub graph: EgressGraph,
+}
+
+/// Edge kinds of the egress graph with the exact data needed to bound their lengths.
+#[derive(Clone, Copy, Debug)]
+pub enum EdgeKind {
+    /// straight visibility leg between two room nodes
+    Vis,
+    /// door / open-plan throat: node -> anchor -> node (anchor in 2x mm)
+    Throat(Pt),
+    /// exit link: node -> anchor on an exterior portal (portal index)
+    Exit(Pt, usize),
+    /// stair link (length from `StairInput::length_m`; stair index)
+    Stair(usize),
+}
+
+pub struct EgressGraph {
+    pub nodes: Vec<(usize, Pt)>,
+    pub adj: Vec<Vec<(usize, f64, EdgeKind)>>,
+    pub dist: Vec<f64>,
+    pub pred: Vec<Option<usize>>,
+    /// index of the virtual EXIT node (== nodes.len())
+    pub exit: usize,
 }
 
 /// Building-wide physical egress: per-room regularized visibility graphs (with clearance) stitched
@@ -1280,6 +1316,16 @@ pub fn building_egress(
     stairs: &[StairInput],
     opts: &EgressOptions,
 ) -> Res<V> {
+    Ok(building_egress_full(rooms, portals, stairs, opts)?.json)
+}
+
+/// `building_egress` plus the solved graph and per-room exit / worst-point facts.
+pub fn building_egress_full(
+    rooms: &[EgressRoomInput],
+    portals: &[PortalInput],
+    stairs: &[StairInput],
+    opts: &EgressOptions,
+) -> Res<EgressRun> {
     let clearance_mm = opts.clearance_mm;
     if clearance_mm < 0 || clearance_mm > 100_000 {
         return Err("CLEARANCE_RANGE".into());
@@ -1348,7 +1394,7 @@ pub fn building_egress(
     let mut pinched: Vec<V> = Vec::new();
     let mut blocked_sides: Vec<V> = Vec::new();
     let mut portal_anchor_count = 0usize;
-    for po in portals {
+    for (pi, po) in portals.iter().enumerate() {
         let (a2, b2) = (s2(po.a), s2(po.b));
         let d = ((po.b[0] - po.a[0]) as i128, (po.b[1] - po.a[1]) as i128);
         let w_sq = d.0 * d.0 + d.1 * d.1;
@@ -1414,7 +1460,7 @@ pub fn building_egress(
             }
             match (po.room_b, sides.as_slice()) {
                 (None, [Some((u, app))]) => {
-                    links.push((*u, None, len2_m(*app, at), Hop::Exit(at)));
+                    links.push((*u, None, len2_m(*app, at), Hop::Exit(at, pi)));
                     crossed = true;
                 }
                 (Some(_), [Some((u, pa)), Some((v, pb))]) => {
@@ -1435,7 +1481,7 @@ pub fn building_egress(
 
     // Stairs
     let mut stairs_json = Vec::new();
-    for st in stairs {
+    for (si, st) in stairs.iter().enumerate() {
         let (ea, eb) = (s2(st.entry_a), s2(st.entry_b));
         if !regs[st.room_a].point_in_region(ea) || !regs[st.room_b].point_in_region(eb) {
             return Err(format!("STAIR_ENTRY_OUTSIDE_ROOM {}", st.id));
@@ -1447,7 +1493,7 @@ pub fn building_egress(
         if usable {
             let u = add_node(&mut node_of, &mut node_pt, st.room_a, ea);
             let v = add_node(&mut node_of, &mut node_pt, st.room_b, eb);
-            links.push((u, Some(v), st.length_m, Hop::Stair));
+            links.push((u, Some(v), st.length_m, Hop::Stair(si)));
         }
         stairs_json.push(json!({
             "id": st.id,
@@ -1516,12 +1562,12 @@ pub fn building_egress(
         while let Some((nxt, hop)) = pred[cur] {
             let room = node_pt[cur].0;
             match hop {
-                Hop::Vis | Hop::Stair => out.push(wp(node_pt[nxt].0, node_pt[nxt].1)),
+                Hop::Vis | Hop::Stair(_) => out.push(wp(node_pt[nxt].0, node_pt[nxt].1)),
                 Hop::Throat(m) => {
                     out.push(wp(room, m));
                     out.push(wp(node_pt[nxt].0, node_pt[nxt].1));
                 }
-                Hop::Exit(m) => out.push(wp(room, m)),
+                Hop::Exit(m, _) => out.push(wp(room, m)),
             }
             if nxt == exit {
                 break;
@@ -1555,6 +1601,22 @@ pub fn building_egress(
         }
     }
 
+    let exit_of = |start: usize| -> Option<usize> {
+        let mut cur = start;
+        while let Some((nxt, hop)) = pred[cur] {
+            if let Hop::Exit(_, pi) = hop {
+                return Some(pi);
+            }
+            if nxt == exit {
+                break;
+            }
+            cur = nxt;
+        }
+        None
+    };
+    let mut exit_portal: Vec<Option<usize>> = vec![None; rooms.len()];
+    let mut worst_of: Vec<Option<(Pt, usize)>> = vec![None; rooms.len()];
+    let mut dense_vis: Vec<Option<(Pt, Vec<usize>)>> = vec![None; rooms.len()];
     let mut rooms_json = Vec::new();
     let mut unreachable: Vec<String> = Vec::new();
     let mut max_building: Option<f64> = None;
@@ -1593,8 +1655,17 @@ pub fn building_egress(
             (None, Some(_)) => true,
             _ => false,
         };
+        let start = if dense_wins { dense_best[ri].map(|d| (d.1, d.2)) } else { worst.map(|w| (w.2, w.1)) };
+        exit_portal[ri] = start.and_then(|(_, v)| exit_of(v));
+        worst_of[ri] = start;
         let (travel_pt, path) = if dense_wins {
             let d = dense_best[ri].unwrap();
+            let vis: Vec<usize> = node_of[ri]
+                .values()
+                .copied()
+                .filter(|&u| regs[ri].visible(d.1, node_pt[u].1))
+                .collect();
+            dense_vis[ri] = Some((d.1, vis));
             max_any = max_any.max(d.0);
             let mut p = vec![wp(ri, d.1)];
             p.extend(path_of(d.2));
@@ -1628,7 +1699,7 @@ pub fn building_egress(
         }));
     }
 
-    Ok(json!({
+    let json = json!({
         "clearance_mm": clearance_mm,
         "clearance_model": if clearance_mm == 0 {
             "zero clearance: regularized cl(int(F)) visibility"
@@ -1652,5 +1723,310 @@ pub fn building_egress(
         "stairs": stairs_json,
         "rooms": rooms_json,
         "graph": {"nodes": n + 1, "visibility_edges": vis_edges, "links": links.len()},
+    });
+    let pred_node: Vec<Option<usize>> = pred.iter().map(|p| p.map(|(n, _)| n)).collect();
+    let kinds: Vec<Vec<(usize, f64, EdgeKind)>> = adj
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&(v, w, h)| {
+                    let k = match h {
+                        Hop::Vis => EdgeKind::Vis,
+                        Hop::Throat(m) => EdgeKind::Throat(m),
+                        Hop::Exit(m, pi) => EdgeKind::Exit(m, pi),
+                        Hop::Stair(si) => EdgeKind::Stair(si),
+                    };
+                    (v, w, k)
+                })
+                .collect()
+        })
+        .collect();
+    Ok(EgressRun {
+        json,
+        exit_portal,
+        worst: worst_of,
+        dense_vis,
+        graph: EgressGraph { nodes: node_pt, adj: kinds, dist, pred: pred_node, exit },
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// L0.6 proof-carrying travel certificates (strata.travel_certificate/1)
+//
+// Exact integer scale K = 2_000_000 (1 unit = 0.5 um). Every edge weight is bracketed as exact
+// integers [wl, wh] with wl / K <= true_length_m <= wh / K (for 2x-mm points a, b:
+// wl^2 <= ((ax-bx)^2 + (ay-by)^2) * 1_000_000 <= wh^2, wh - wl <= 1). Exact u128 Dijkstra over
+// wl gives dual potentials p[v] proving lower bounds (p[v] <= p[u] + wl on every edge, p[exit] = 0);
+// each room's worst-point witness path sums wh along its edges to prove the upper bound.
+// ---------------------------------------------------------------------------------------------
+
+const CERT_SCALE: u128 = 2_000_000;
+
+fn isqrt_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u128 << ((128 - n.leading_zeros() + 1) / 2);
+    loop {
+        let y = (x + n / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
+/// Exact integer bracket (wl, wh) at scale K = 2_000_000 for Euclidean distance between 2x-mm points.
+/// Satisfies wl / 2_000_000 <= sqrt(dx^2 + dy^2) / 2000 <= wh / 2_000_000 with wh - wl <= 1.
+fn seg_bracket(a: Pt, b: Pt) -> (u128, u128) {
+    let dx = (a[0] - b[0]).unsigned_abs() as u128;
+    let dy = (a[1] - b[1]).unsigned_abs() as u128;
+    let d2 = dx * dx + dy * dy;
+    let m = d2 * 1_000_000u128;
+    let r = isqrt_u128(m);
+    let wh = if r * r == m { r } else { r + 1 };
+    (r, wh)
+}
+
+/// Exact integer bracket (wl, wh) at scale K = 2_000_000 for the exact binary rational value of f64.
+fn f64_bracket(len_m: f64) -> Res<(u128, u128)> {
+    if !(len_m.is_finite() && len_m >= 0.0 && len_m <= 1e9) {
+        return Err("CERT_BAD_STAIR_LENGTH".into());
+    }
+    let bits = len_m.to_bits();
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp_bits == 0 {
+        return Ok(if frac == 0 { (0, 0) } else { (0, 1) });
+    }
+    let mant = (1u128 << 52) | (frac as u128);
+    let shift = exp_bits - 1023 - 52;
+    let num = mant * CERT_SCALE;
+    if shift >= 0 {
+        let s = shift as u32;
+        if s >= 50 {
+            return Err("CERT_OVERFLOW".into());
+        }
+        let v = num << s;
+        Ok((v, v))
+    } else {
+        let k = (-shift) as u32;
+        if k >= 128 {
+            Ok((0, if num == 0 { 0 } else { 1 }))
+        } else {
+            let wl = num >> k;
+            let rem = num & ((1u128 << k) - 1);
+            let wh = if rem == 0 { wl } else { wl + 1 };
+            Ok((wl, wh))
+        }
+    }
+}
+
+fn as_u64(v: u128) -> Res<u64> {
+    u64::try_from(v).map_err(|_| "CERT_OVERFLOW".to_string())
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct CertState {
+    cost: u128,
+    node: usize,
+}
+impl Ord for CertState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.cmp(&self.cost).then_with(|| other.node.cmp(&self.node))
+    }
+}
+impl PartialOrd for CertState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Emit a self-contained `strata.travel_certificate/1` proof object from a solved `EgressRun`.
+pub fn build_travel_certificate(
+    run: &EgressRun,
+    rooms: &[EgressRoomInput],
+    stairs: &[StairInput],
+    clearance_mm: i64,
+) -> Res<V> {
+    let g = &run.graph;
+    let exit = g.exit;
+    let mut node_meta: Vec<Option<(usize, Pt)>> = g.nodes.iter().map(|&x| Some(x)).collect();
+    node_meta.push(None); // index == exit
+
+    // Append dedicated nodes for any room where a dense worst-case sample beat all listed sources
+    let mut room_start_node: Vec<Option<usize>> = vec![None; rooms.len()];
+    let mut extra_vis: Vec<(usize, usize)> = Vec::new();
+    for ri in 0..rooms.len() {
+        if run.json["rooms"][ri]["travel_m"].as_f64().is_none() {
+            continue;
+        }
+        if let Some((pt, ref vis_list)) = run.dense_vis[ri] {
+            let s_idx = node_meta.len();
+            node_meta.push(Some((ri, pt)));
+            for &u in vis_list {
+                extra_vis.push((s_idx, u));
+            }
+            room_start_node[ri] = Some(s_idx);
+        } else if let Some((_, v)) = run.worst[ri] {
+            room_start_node[ri] = Some(v);
+        }
+    }
+
+    let n_total = node_meta.len();
+    let mut cadj: Vec<Vec<(usize, u128, u128)>> = vec![Vec::new(); n_total];
+    let mut edges_json: Vec<V> = Vec::new();
+
+    for u in 0..g.adj.len() {
+        for &(v, _, kind) in &g.adj[u] {
+            if u >= v {
+                continue;
+            }
+            let (wl, wh, ej) = match kind {
+                EdgeKind::Vis => {
+                    let a = node_meta[u].ok_or("CERT_BAD_NODE")?.1;
+                    let b = node_meta[v].ok_or("CERT_BAD_NODE")?.1;
+                    let (wl, wh) = seg_bracket(a, b);
+                    (wl, wh, json!({"u": u, "v": v, "kind": "vis", "wl": as_u64(wl)?, "wh": as_u64(wh)?}))
+                }
+                EdgeKind::Throat(anchor) => {
+                    let a = node_meta[u].ok_or("CERT_BAD_NODE")?.1;
+                    let b = node_meta[v].ok_or("CERT_BAD_NODE")?.1;
+                    let (wl1, wh1) = seg_bracket(a, anchor);
+                    let (wl2, wh2) = seg_bracket(anchor, b);
+                    let (wl, wh) = (wl1 + wl2, wh1 + wh2);
+                    (
+                        wl,
+                        wh,
+                        json!({"u": u, "v": v, "kind": "throat", "anchor_2x_mm": anchor, "wl": as_u64(wl)?, "wh": as_u64(wh)?}),
+                    )
+                }
+                EdgeKind::Exit(anchor, _pi) => {
+                    let geom_node = if v == exit { u } else { v };
+                    let a = node_meta[geom_node].ok_or("CERT_BAD_NODE")?.1;
+                    let (wl, wh) = seg_bracket(a, anchor);
+                    (
+                        wl,
+                        wh,
+                        json!({"u": u, "v": v, "kind": "exit", "anchor_2x_mm": anchor, "wl": as_u64(wl)?, "wh": as_u64(wh)?}),
+                    )
+                }
+                EdgeKind::Stair(si) => {
+                    let st = stairs.get(si).ok_or("CERT_BAD_STAIR")?;
+                    let (wl, wh) = f64_bracket(st.length_m)?;
+                    (
+                        wl,
+                        wh,
+                        json!({"u": u, "v": v, "kind": "stair", "stair": st.id, "length_m": st.length_m, "wl": as_u64(wl)?, "wh": as_u64(wh)?}),
+                    )
+                }
+            };
+            cadj[u].push((v, wl, wh));
+            cadj[v].push((u, wl, wh));
+            edges_json.push(ej);
+        }
+    }
+    for (s_idx, u) in extra_vis {
+        let a = node_meta[s_idx].ok_or("CERT_BAD_NODE")?.1;
+        let b = node_meta[u].ok_or("CERT_BAD_NODE")?.1;
+        let (wl, wh) = seg_bracket(a, b);
+        cadj[s_idx].push((u, wl, wh));
+        cadj[u].push((s_idx, wl, wh));
+        edges_json.push(json!({"u": s_idx, "v": u, "kind": "vis", "wl": as_u64(wl)?, "wh": as_u64(wh)?}));
+    }
+
+    // Exact u128 Dijkstra on wl from exit -> feasible dual potentials p[v]
+    let mut pot = vec![u128::MAX; n_total];
+    let mut pred: Vec<Option<(usize, u128)>> = vec![None; n_total];
+    let mut heap = BinaryHeap::new();
+    pot[exit] = 0;
+    heap.push(CertState { cost: 0, node: exit });
+    while let Some(CertState { cost, node }) = heap.pop() {
+        if cost > pot[node] {
+            continue;
+        }
+        for &(nxt, wl, wh) in &cadj[node] {
+            let nd = cost.checked_add(wl).ok_or("CERT_OVERFLOW")?;
+            if nd < pot[nxt] {
+                pot[nxt] = nd;
+                pred[nxt] = Some((node, wh));
+                heap.push(CertState { cost: nd, node: nxt });
+            }
+        }
+    }
+
+    // Extract primal witnesses and upper bounds before zeroing unreachable potentials
+    let mut claims_json: Vec<V> = Vec::new();
+    let mut unreachable_rooms: Vec<String> = Vec::new();
+    for (ri, r) in rooms.iter().enumerate() {
+        let Some(travel_m) = run.json["rooms"][ri]["travel_m"].as_f64() else {
+            // Omit dummy traversal-only rooms (empty explicit source list)
+            if !r.sources.as_ref().map_or(false, |s| s.is_empty()) {
+                unreachable_rooms.push(r.id.clone());
+            }
+            continue;
+        };
+        let Some(start) = room_start_node[ri] else {
+            unreachable_rooms.push(r.id.clone());
+            continue;
+        };
+        if pot[start] == u128::MAX {
+            unreachable_rooms.push(r.id.clone());
+            continue;
+        }
+        let mut witness = vec![start];
+        let mut hi: u128 = 0;
+        let mut cur = start;
+        let mut guard = 0usize;
+        while cur != exit {
+            let (nxt, wh) = pred[cur].ok_or("CERT_BROKEN_WITNESS")?;
+            hi = hi.checked_add(wh).ok_or("CERT_OVERFLOW")?;
+            witness.push(nxt);
+            cur = nxt;
+            guard += 1;
+            if guard > n_total {
+                return Err("CERT_CYCLE".into());
+            }
+        }
+        let lo = pot[start];
+        claims_json.push(json!({
+            "room": r.id,
+            "storey": r.storey,
+            "node": start,
+            "lo": as_u64(lo)?,
+            "hi": as_u64(hi)?,
+            "lo_m": lo as f64 / CERT_SCALE as f64,
+            "hi_m": hi as f64 / CERT_SCALE as f64,
+            "travel_m": travel_m,
+            "witness": witness,
+        }));
+    }
+
+    // Disconnected components have no edge to any reachable node, so potential 0 satisfies
+    // |p[u] - p[v]| <= wl globally without affecting any claimed node.
+    let mut potentials_json: Vec<u64> = Vec::with_capacity(n_total);
+    for p in pot {
+        potentials_json.push(as_u64(if p == u128::MAX { 0 } else { p })?);
+    }
+    let nodes_json: Vec<V> = node_meta
+        .iter()
+        .enumerate()
+        .map(|(id, m)| match m {
+            Some((ri, pt)) => json!({"id": id, "room": rooms[*ri].id, "storey": rooms[*ri].storey, "pt_2x_mm": pt}),
+            None => json!({"id": id, "room": V::Null, "storey": V::Null, "pt_2x_mm": V::Null}),
+        })
+        .collect();
+
+    Ok(json!({
+        "schema": "strata.travel_certificate/1",
+        "scale": CERT_SCALE as u64,
+        "clearance_mm": clearance_mm,
+        "node_count": n_total,
+        "exits": [exit],
+        "nodes": nodes_json,
+        "edges": edges_json,
+        "potentials": potentials_json,
+        "claims": claims_json,
+        "unreachable_rooms": unreachable_rooms,
     }))
 }

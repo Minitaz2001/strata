@@ -418,9 +418,12 @@ fn building_diff_gate_passes_refragmentation_and_blocks_lost_exits_and_host_chan
         d["storeys"][1]["rooms"].as_array_mut().unwrap().push(json!({"id": "L2_Gallery", "loop": ["m0", "c0", "c3", "m1"]}));
         d["storeys"][1]["doors"].as_array_mut().unwrap().push(json!({"id": "L2_GW", "a": "gw0", "b": "gw1", "height": 2100, "rooms": ["L2_West", "L2_Gallery"]}));
     });
+    // L0.6: the re-hosted courtyard wall is reported exactly but is advisory, because it bounds no
+    // exit enclosure (see tests/s3.rs for the enclosure case that still blocks)
     let g = diff(&base, &moved).unwrap();
-    assert_eq!(g["issue_gate_blocked"], true);
-    assert_eq!(g["blocked_codes"], json!(["HOST_CHANGED"]));
+    assert_eq!(g["issue_gate_blocked"], false);
+    assert_eq!(g["blocked_codes"], json!([]));
+    assert_eq!(g["advisory_codes"], json!(["HOST_CHANGED"]));
     // the same gate is reachable through compile() for the WASM ABI
     let via = compile(&json!({"schema": "diff/1", "rev_a": base, "rev_b": moved}), false).unwrap();
     assert_eq!(via, g);

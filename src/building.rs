@@ -12,8 +12,10 @@
 
 use crate::arrangement::{point_in_ring_rat, LevelOverlay};
 use crate::egress::{
-    building_egress, segment_visible, shortest_egress, EgressOptions, EgressRoomInput, PortalInput, Sampler, StairInput,
+    build_travel_certificate, building_egress, building_egress_full, segment_visible, shortest_egress, EgressOptions,
+    EgressRoomInput, PortalInput, Sampler, StairInput,
 };
+use crate::ibc::{decimal_rational, CodeSpec, ExitKind, ExitTag, IbcDoor, IbcInput, IbcRoom, IbcStair, Limits, RoomTags};
 use crate::scene::{boundary_loops, f2, tris_of_poly};
 use crate::homology::{graph_homology, homology_json, verify_complex, Column};
 use crate::num::{cross128, gcd128, on_seg128, proper_cross128, BigRat, Pt};
@@ -269,6 +271,78 @@ struct StoreyCompiled {
     room_area2: Vec<i128>,
     portals: Vec<(String, Pt, Pt, usize, usize, bool)>, // (id, a, b, local room, local room or 0=OUT, virtual)
     egress_sources: Vec<Option<Vec<Pt>>>,
+    // L0.6 IBC tags (all optional; untagged documents compile byte-identically to L0.5)
+    room_tags: Vec<RoomTags>,
+    door_tags: Map<String, (Option<ExitTag>, Option<i64>)>,
+}
+
+/// L0.6 room tags: exit_enclosure, occupancy, tenancy, occupiable, load_factor (m^2 per occupant)
+/// or load_factor_ft2 (exact 1 ft2 = 0.09290304 m2). Decimal factors are read as typed decimals.
+fn room_tags(r: &V, rid: &str) -> Res<RoomTags> {
+    let flag = |k: &str| -> Res<Option<bool>> {
+        match &r[k] {
+            V::Null => Ok(None),
+            V::Bool(b) => Ok(Some(*b)),
+            _ => Err(format!("BAD_ROOM_TAG {rid} {k} (expected true/false)")),
+        }
+    };
+    let label = |k: &str| -> Res<Option<String>> {
+        match &r[k] {
+            V::Null => Ok(None),
+            V::String(x) if !x.is_empty() && x.len() <= 64 => Ok(Some(x.clone())),
+            _ => Err(format!("BAD_ROOM_TAG {rid} {k} (expected a non-empty string of at most 64 characters)")),
+        }
+    };
+    let lf = match (&r["load_factor"], &r["load_factor_ft2"]) {
+        (V::Null, V::Null) => None,
+        (x, V::Null) => Some(
+            x.as_f64().and_then(decimal_rational).ok_or_else(|| format!("BAD_LOAD_FACTOR {rid} load_factor={x} (m2 per occupant, > 0)"))?,
+        ),
+        (V::Null, x) => {
+            let (n, d) = x.as_f64().and_then(decimal_rational).ok_or_else(|| format!("BAD_LOAD_FACTOR {rid} load_factor_ft2={x} (> 0)"))?;
+            let (n, d) = (n * 9_290_304, d * 100_000_000);
+            let g = crate::num::gcd128(n, d);
+            Some((n / g, d / g))
+        }
+        _ => return Err(format!("BAD_LOAD_FACTOR {rid} (give load_factor OR load_factor_ft2)")),
+    };
+    Ok(RoomTags {
+        exit_enclosure: flag("exit_enclosure")?.unwrap_or(false),
+        occupancy: label("occupancy")?,
+        tenancy: label("tenancy")?,
+        occupiable: flag("occupiable")?,
+        load_factor: lf,
+    })
+}
+
+/// L0.6 door tags: `exit` {kind, discharge_to_public_way} (doors to OUT only) and clear_width_mm.
+fn door_tags(door: &V, did: &str, to_out: bool) -> Res<(Option<ExitTag>, Option<i64>)> {
+    let exit = match &door["exit"] {
+        V::Null => None,
+        e => {
+            if !to_out {
+                return Err(format!("EXIT_TAG_ON_INTERIOR_DOOR {did} (exit kinds type doors to OUT; tag the room behind an interior exit door exit_enclosure)"));
+            }
+            let kind = e["kind"]
+                .as_str()
+                .and_then(ExitKind::parse)
+                .ok_or_else(|| format!("BAD_EXIT_KIND {did} (public_way | court | yard | roof)"))?;
+            let asserted = match &e["discharge_to_public_way"] {
+                V::Null => None,
+                V::Bool(b) => Some(*b),
+                _ => return Err(format!("BAD_EXIT_KIND {did} discharge_to_public_way must be true/false")),
+            };
+            if kind == ExitKind::PublicWay && asserted == Some(false) {
+                return Err(format!("BAD_EXIT_KIND {did} a public_way door always discharges"));
+            }
+            Some(ExitTag { kind, discharge: kind == ExitKind::PublicWay || asserted == Some(true) })
+        }
+    };
+    let width = match &door["clear_width_mm"] {
+        V::Null => None,
+        w => Some(w.as_i64().filter(|x| (1..=100_000).contains(x)).ok_or_else(|| format!("BAD_CLEAR_WIDTH {did} clear_width_mm={w}"))?),
+    };
+    Ok((exit, width))
 }
 
 /// Lattice point of segment p-q nearest its midpoint (exactly ON the segment). L0.4 fix: L0.3 used
@@ -321,12 +395,14 @@ fn compile_storey(
     let mut room_areas = Vec::new();
     let mut room_area2: Vec<i128> = Vec::new();
     let mut room_vols = Vec::new();
+    let mut tags_of: Vec<RoomTags> = Vec::new();
 
     for r in rooms_arr {
         let rid = name_ok(&r["id"])?.to_string();
         if rid == "OUT" || room_ids.contains(&rid) {
             return Err(format!("DUPLICATE_OR_RESERVED_ROOM {rid}"));
         }
+        tags_of.push(room_tags(r, &rid)?);
         let outer_raw: Vec<Pt> = r["loop"]
             .as_array()
             .ok_or("ROOM_LOOP")?
@@ -639,6 +715,7 @@ fn compile_storey(
     let mut room_door_anchors: Map<usize, Vec<Pt>> = Map::new();
     let mut room_exit_anchors: Map<usize, Vec<Pt>> = Map::new();
     let mut portals: Vec<(String, Pt, Pt, usize, usize, bool)> = Vec::new();
+    let mut door_tag_map: Map<String, (Option<ExitTag>, Option<i64>)> = Map::new();
 
     if let Some(darr) = s["doors"].as_array() {
         for door in darr {
@@ -688,6 +765,7 @@ fn compile_storey(
             }
             let d_area = length_mm(p, q) * ht as f64 / 1e6;
             let mp = matched_pair.unwrap();
+            let (exit_tag, clear_w) = door_tags(door, &did, mp.0 == 0)?;
             *pair_door_area.entry(mp).or_insert(0.0) += d_area;
             circ_idx_edges.push(mp);
             circ_edges.push((ids_with_out[mp.0].clone(), ids_with_out[mp.1].clone()));
@@ -699,7 +777,7 @@ fn compile_storey(
                 room_door_anchors.entry(mp.0).or_default().push(mid);
                 room_door_anchors.entry(mp.1).or_default().push(mid);
             }
-            doors_json.push(json!({
+            let mut dj = json!({
                 "id": did,
                 "a": p,
                 "b": q,
@@ -707,7 +785,17 @@ fn compile_storey(
                 "fragments": pieces,
                 "area": d_area,
                 "height": ht,
-            }));
+            });
+            if let Some(t) = &exit_tag {
+                dj["exit"] = json!({"kind": t.kind.name(), "discharges_to_public_way": t.discharge});
+            }
+            if let Some(w) = clear_w {
+                dj["clear_width_mm"] = json!(w);
+            }
+            doors_json.push(dj);
+            if exit_tag.is_some() || clear_w.is_some() {
+                door_tag_map.insert(did.clone(), (exit_tag, clear_w));
+            }
         }
     }
     for &vp in &virtual_pairs {
@@ -804,7 +892,7 @@ fn compile_storey(
     let slope_factor = (1.0 + (slope[0] as f64 / 1000.0).powi(2) + (slope[1] as f64 / 1000.0).powi(2)).sqrt();
     let rooms_json: Vec<V> = (0..n_rooms)
         .map(|i| {
-            json!({
+            let mut rj = json!({
                 "id": room_ids[i],
                 "storey": sid,
                 "area": room_areas[i],
@@ -813,7 +901,24 @@ fn compile_storey(
                 "hops_storey": hops[i + 1],
                 "hole_kinds": room_hole_kinds[i],
                 "cw_cells": if room_hole_rings[i].is_empty() { 1 } else { cell_polys.iter().filter(|(ri, _)| *ri == i + 1).count() },
-            })
+            });
+            let t = &tags_of[i];
+            if t.exit_enclosure {
+                rj["exit_enclosure"] = json!(true);
+            }
+            if let Some(x) = &t.occupancy {
+                rj["occupancy"] = json!(x);
+            }
+            if let Some(x) = &t.tenancy {
+                rj["tenancy"] = json!(x);
+            }
+            if let Some(x) = t.occupiable {
+                rj["occupiable"] = json!(x);
+            }
+            if let Some((n, d)) = t.load_factor {
+                rj["load_factor_m2"] = json!(n as f64 / d as f64);
+            }
+            rj
         })
         .collect();
 
@@ -847,6 +952,8 @@ fn compile_storey(
         room_area2,
         portals,
         egress_sources,
+        room_tags: tags_of,
+        door_tags: door_tag_map,
     })
 }
 
@@ -1102,6 +1209,67 @@ fn global_complex(compiled: &[StoreyCompiled], slabs: &[Slab2LsbResult], circula
         "interior_solid_components": comps,
         "building_circulation_graph": circulation,
     }), overlays))
+}
+
+/// L0.6 top-level `code`: {"standard": "IBC2021", "sprinklered": bool, "limits": {travel_m | travel_ft,
+/// common_path_m | common_path_ft, min_exits_per_storey, min_exit_door_clear_width_mm}}. Limits are
+/// user inputs; unknown limit keys are an error (a typo must not silently disable a check).
+fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
+    if c.is_null() {
+        return Ok(None);
+    }
+    if !c.is_object() {
+        return Err("BAD_CODE_BLOCK code must be an object".into());
+    }
+    let standard = c["standard"].as_str().unwrap_or("IBC2021").to_string();
+    if standard != "IBC2021" {
+        return Err(format!("UNSUPPORTED_CODE_STANDARD {standard} (only IBC2021)"));
+    }
+    let sprinklered = match &c["sprinklered"] {
+        V::Null => None,
+        V::Bool(b) => Some(*b),
+        x => return Err(format!("BAD_CODE_BLOCK sprinklered={x} (true/false)")),
+    };
+    let mut lim = Limits::default();
+    let raw = if c["limits"].is_null() { json!({}) } else { c["limits"].clone() };
+    let Some(m) = raw.as_object() else {
+        return Err("BAD_CODE_BLOCK limits must be an object".into());
+    };
+    let pos = |k: &str, v: &V| -> Res<f64> {
+        v.as_f64().filter(|x| x.is_finite() && *x > 0.0 && *x <= 1e5).ok_or_else(|| format!("BAD_LIMIT {k}={v}"))
+    };
+    for (k, v) in m {
+        match k.as_str() {
+            "travel_m" => lim.travel_m = Some(pos(k, v)?),
+            "travel_ft" => lim.travel_m = Some(pos(k, v)? * 0.3048),
+            "common_path_m" => lim.common_path_m = Some(pos(k, v)?),
+            "common_path_ft" => lim.common_path_m = Some(pos(k, v)? * 0.3048),
+            "min_exits_per_storey" => {
+                let n = |x: &V| -> Res<usize> { Ok(x.as_u64().filter(|x| (1..=16).contains(x)).ok_or_else(|| format!("BAD_LIMIT {k}={v}"))? as usize) };
+                match v {
+                    V::Object(m) => {
+                        for (sk, sv) in m {
+                            if sk == "default" {
+                                lim.min_exits_per_storey = Some(n(sv)?);
+                            } else {
+                                lim.min_exits_by_storey.insert(sk.clone(), n(sv)?);
+                            }
+                        }
+                    }
+                    _ => lim.min_exits_per_storey = Some(n(v)?),
+                }
+            }
+            "min_exit_door_clear_width_mm" => {
+                lim.min_exit_door_clear_width_mm = Some(v.as_i64().filter(|x| (1..=100_000).contains(x)).ok_or_else(|| format!("BAD_LIMIT {k}={v}"))?)
+            }
+            _ => {
+                return Err(format!(
+                    "UNKNOWN_LIMIT {k} (travel_m, travel_ft, common_path_m, common_path_ft, min_exits_per_storey, min_exit_door_clear_width_mm)"
+                ))
+            }
+        }
+    }
+    Ok(Some(CodeSpec { standard, sprinklered, limits: lim, raw_limits: raw }))
 }
 
 /// L0.5 `egress` options: clearance_mm (0..=5000), portal_spacing_mm (0 = L0.4 midpoint-only),
@@ -1445,6 +1613,7 @@ pub fn compile(doc: &V) -> Res<V> {
         .collect();
     let mut stair_inputs: Vec<StairInput> = Vec::new();
     let mut stairs_without_entries: Vec<String> = Vec::new();
+    let mut ibc_stairs: Vec<IbcStair> = Vec::new();
     if let Some(stairs) = doc["stairs"].as_array() {
         for (k, st) in stairs.iter().enumerate() {
             let a = id_to_idx(name_ok(&st["rooms"][0])?)?;
@@ -1453,6 +1622,11 @@ pub fn compile(doc: &V) -> Res<V> {
                 return Err("INVALID_STAIR".into());
             }
             let sid = if st["id"].is_null() { format!("S{k}") } else { name_ok(&st["id"])?.to_string() };
+            let stair_w = match &st["clear_width_mm"] {
+                V::Null => None,
+                w => Some(w.as_i64().filter(|x| (1..=100_000).contains(x)).ok_or_else(|| format!("BAD_CLEAR_WIDTH stair {sid} clear_width_mm={w}"))?),
+            };
+            ibc_stairs.push(IbcStair { room_a: a - 1, room_b: b - 1, clear_width_mm: stair_w });
             let (za, zb) = (compiled[room_storey[a - 1]].z_mm, compiled[room_storey[b - 1]].z_mm);
             if za == zb {
                 return Err(format!("STAIR_SAME_STOREY {sid}"));
@@ -1584,6 +1758,32 @@ pub fn compile(doc: &V) -> Res<V> {
     let mut eg_rooms: Vec<EgressRoomInput> = Vec::new();
     let mut eg_portals: Vec<PortalInput> = Vec::new();
     let mut base = 0usize;
+    let mut ibc_doors: Vec<IbcDoor> = Vec::new();
+    let mut ibc_meta: Vec<IbcRoom> = Vec::new();
+    let mut any_tag = false;
+    for (si, sc) in compiled.iter().enumerate() {
+        for (ri, t) in sc.room_tags.iter().enumerate() {
+            any_tag |= t.any();
+            ibc_meta.push(IbcRoom { storey: si, tags: t.clone(), area2: sc.room_area2[ri] });
+        }
+        any_tag |= !sc.door_tags.is_empty();
+        for (id, a, b, ra, rb, virt) in &sc.portals {
+            let (x, y) = if *ra == 0 { (*rb, *ra) } else { (*ra, *rb) };
+            let (exit, w) = sc.door_tags.get(id).cloned().unwrap_or((None, None));
+            ibc_doors.push(IbcDoor {
+                id: id.clone(),
+                a: *a,
+                b: *b,
+                room_a: base + x - 1,
+                room_b: if y == 0 { None } else { Some(base + y - 1) },
+                virtual_portal: *virt,
+                exit,
+                clear_width_mm: w,
+            });
+        }
+        base += sc.room_ids.len();
+    }
+    let mut base = 0usize;
     for sc in &compiled {
         for (ri, reg) in sc.regions.iter().enumerate() {
             eg_rooms.push(EgressRoomInput {
@@ -1595,6 +1795,11 @@ pub fn compile(doc: &V) -> Res<V> {
         }
         for (id, a, b, ra, rb, virt) in &sc.portals {
             let (ra, rb) = if *ra == 0 { (*rb, *ra) } else { (*ra, *rb) };
+            // L0.6: an exterior door explicitly typed court / yard / roof (no asserted route to a
+            // public way) is not a building exit; untyped exterior doors keep the L0.5 meaning
+            if rb == 0 && matches!(sc.door_tags.get(id), Some((Some(t), _)) if !t.discharge) {
+                continue;
+            }
             eg_portals.push(PortalInput {
                 id: id.clone(),
                 a: *a,
@@ -1607,8 +1812,43 @@ pub fn compile(doc: &V) -> Res<V> {
         base += sc.room_ids.len();
     }
     let opts = egress_options(&doc["egress"], clearance_mm)?;
-    let mut egress_out = building_egress(&eg_rooms, &eg_portals, &stair_inputs, &opts)?;
+    let emit_certs = doc["certificates"] == json!(true);
+    let eg_run = building_egress_full(&eg_rooms, &eg_portals, &stair_inputs, &opts)?;
+    let be_cert = if emit_certs {
+        Some(build_travel_certificate(&eg_run, &eg_rooms, &stair_inputs, clearance_mm)?)
+    } else {
+        None
+    };
+    let mut egress_out = eg_run.json;
     egress_out["stairs_without_entries"] = json!(stairs_without_entries);
+    let code = code_spec(&doc["code"])?;
+    let (ibc_out, ibc_certs) = if code.is_some() || any_tag {
+        let inp = IbcInput {
+            storey_ids: compiled.iter().map(|sc| sc.id.clone()).collect(),
+            rooms: &eg_rooms,
+            meta: ibc_meta,
+            doors: ibc_doors,
+            stairs: ibc_stairs,
+            opts,
+            code: code.unwrap_or(CodeSpec { standard: "IBC2021".into(), sprinklered: None, limits: Limits::default(), raw_limits: json!({}) }),
+        };
+        let (ib, certs) = crate::ibc::analyze_with_certs(&inp, emit_certs)?;
+        (Some(ib), certs)
+    } else {
+        (None, Vec::new())
+    };
+    let certificates_out = if let Some(be) = be_cert {
+        let mut cj = json!({
+            "schema": "strata.certificates/1",
+            "building_egress": be,
+        });
+        if ibc_out.is_some() {
+            cj["ibc_exit_access"] = json!(ibc_certs);
+        }
+        Some(cj)
+    } else {
+        None
+    };
     let scene = if doc["scene"] == json!(true) {
         // both NFPA-style clearances for the viewer: 0 mm and 305 mm (12 in)
         let mut runs: Vec<(i64, V)> = Vec::new();
@@ -1659,6 +1899,12 @@ pub fn compile(doc: &V) -> Res<V> {
     });
     if let Some(th) = thermal_json {
         out["thermal"] = th;
+    }
+    if let Some(ib) = ibc_out {
+        out["ibc"] = ib;
+    }
+    if let Some(certs) = certificates_out {
+        out["certificates"] = certs;
     }
     if let Some(sc) = scene {
         out["scene"] = sc;

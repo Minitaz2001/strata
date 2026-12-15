@@ -60,6 +60,7 @@ pub mod arrangement;
 pub mod building;
 pub mod egress;
 pub mod homology;
+pub mod ibc;
 pub mod lineage;
 pub mod num;
 mod prism;

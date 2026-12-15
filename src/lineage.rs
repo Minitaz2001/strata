@@ -118,7 +118,71 @@ pub fn diff(rev_a: &V, rev_b: &V) -> Res<V> {
     if rev_a["walls"].is_null() && rev_a["storeys"].is_array() && rev_b["storeys"].is_array() {
         return diff_building(rev_a, rev_b);
     }
-    diff_flat(rev_a, rev_b)
+    diff_flat(rev_a, rev_b, &Set::new())
+}
+
+/// L0.6 exit-aware gate: compare the `ibc/1` predicates of two compiled revisions. A predicate
+/// blocks when it goes from pass (or not evaluated / absent: no prior proof) to fail or undecided;
+/// a predicate already failing in rev A is reported as a pre-existing failure, not a block.
+/// Room level: LOST_EXIT when a room's count of accessible distinct exits drops below the storey's
+/// required count, or to zero.
+fn ibc_gate(a: &V, b: &V) -> (Vec<V>, Vec<V>, Set<String>) {
+    let mut flips = Vec::new();
+    let mut pre = Vec::new();
+    let mut codes = Set::new();
+    if b["ibc"].is_null() {
+        return (flips, pre, codes);
+    }
+    let code_of = |p: &str| match p {
+        "exits" => "LOST_EXIT",
+        "remoteness" => "REMOTENESS",
+        "travel" => "TRAVEL_OVER_LIMIT",
+        "common_path" => "COMMON_PATH_OVER_LIMIT",
+        "capacity" => "CAPACITY",
+        _ => "THROUGH_TENANCY",
+    };
+    let storeys_a: Vec<V> = a["ibc"]["storeys"].as_array().cloned().unwrap_or_default();
+    let mut required_b: Map<String, Option<i64>> = Map::new();
+    for sb in b["ibc"]["storeys"].as_array().into_iter().flatten() {
+        let sid = sb["storey"].as_str().unwrap_or("").to_string();
+        required_b.insert(sid.clone(), sb["required_exits"].as_i64());
+        let sa = storeys_a.iter().find(|x| x["storey"] == sb["storey"]);
+        for p in ["exits", "remoteness", "travel", "common_path", "capacity", "tenancy"] {
+            let vb = sb["predicates"][p].as_str().unwrap_or("na");
+            if vb != "fail" && vb != "undecided" {
+                continue;
+            }
+            let va = sa.and_then(|x| x["predicates"][p].as_str()).unwrap_or("absent");
+            let rec = json!({"code": code_of(p), "storey": sid, "predicate": p, "before": va, "after": vb});
+            if va == "fail" || va == "undecided" {
+                pre.push(rec);
+            } else {
+                codes.insert(code_of(p).to_string());
+                flips.push(rec);
+            }
+        }
+    }
+    let rooms_a: Map<String, &V> = a["ibc"]["rooms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["room"].as_str().map(|id| (id.to_string(), r)))
+        .collect();
+    for rb in b["ibc"]["rooms"].as_array().into_iter().flatten() {
+        let id = rb["room"].as_str().unwrap_or("");
+        let Some(ra) = rooms_a.get(id) else { continue };
+        let (ea, eb) = (ra["exits_accessible"].as_i64().unwrap_or(0), rb["exits_accessible"].as_i64().unwrap_or(0));
+        let req = required_b.get(rb["storey"].as_str().unwrap_or("")).copied().flatten();
+        if eb < ea && (eb == 0 || req.map_or(false, |r| ea >= r && eb < r)) {
+            codes.insert("LOST_EXIT".into());
+            flips.push(json!({"code": "LOST_EXIT", "storey": rb["storey"], "room": id, "exits_before": ea, "exits_after": eb, "required": req}));
+        }
+    }
+    (flips, pre, codes)
+}
+
+fn enclosure_set(rev: &V) -> Set<String> {
+    rev["ibc"]["exit_enclosures"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
 }
 
 /// L0.5: `strata.diff/1` over two compiled `building/1` outputs. Each storey is diffed on its own
@@ -157,10 +221,16 @@ fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
     let mut storeys = Vec::new();
     let mut regressions = Vec::new();
     let mut codes: Set<String> = Set::new();
+    let mut advisory: Set<String> = Set::new();
     let mut blocked = false;
     let mut empty = true;
+    let mut enclosures = enclosure_set(rev_a);
+    enclosures.extend(enclosure_set(rev_b));
     for sid in &ids {
-        let d = diff_flat(&flat(rev_a, sid), &flat(rev_b, sid)).map_err(|e| format!("{e} storey={sid}"))?;
+        let d = diff_flat(&flat(rev_a, sid), &flat(rev_b, sid), &enclosures).map_err(|e| format!("{e} storey={sid}"))?;
+        for c in d["advisory_codes"].as_array().into_iter().flatten() {
+            advisory.insert(c.as_str().unwrap_or("").to_string());
+        }
         blocked |= d["issue_gate_blocked"] == json!(true);
         empty &= d["wall_summary"]["empty_diff"] == json!(true);
         for r in d["regressions"].as_array().into_iter().flatten() {
@@ -173,7 +243,18 @@ fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
         }
         storeys.push(json!({"storey": sid, "diff": d}));
     }
-    Ok(json!({
+    let (flips, pre, ibc_codes) = ibc_gate(rev_a, rev_b);
+    if !ibc_codes.is_empty() {
+        blocked = true;
+        codes.extend(ibc_codes);
+    }
+    if !rev_a["ibc"].is_null() && rev_b["ibc"].is_null() {
+        advisory.insert("IBC_BLOCK_REMOVED".into());
+    }
+    if !pre.is_empty() {
+        advisory.insert("IBC_PREEXISTING_FAILURE".into());
+    }
+    let mut out = json!({
         "schema": "strata.diff/1",
         "building": true,
         "refragmentation_invariant": true,
@@ -181,11 +262,24 @@ fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
         "storeys": storeys,
         "regressions": regressions,
         "blocked_codes": codes,
+        "advisory_codes": advisory,
         "issue_gate_blocked": blocked,
-    }))
+    });
+    if !rev_a["ibc"].is_null() || !rev_b["ibc"].is_null() {
+        out["ibc"] = json!({
+            "compared": !rev_a["ibc"].is_null() && !rev_b["ibc"].is_null(),
+            "rule": "block iff an ibc/1 predicate goes from pass / not evaluated to fail / undecided, or a room loses access to exits below the storey requirement (or to zero); failures present in both revisions are pre-existing, not blocks",
+            "flips": flips,
+            "preexisting_failures": pre,
+        });
+    }
+    Ok(out)
 }
 
-fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
+/// `enclosures`: rooms tagged exit_enclosure in either revision. L0.6: HOST_CHANGED blocks only when
+/// a changed wall interval bounds one of them; any other host change (a moved partition, a renamed
+/// room) is advisory, reported in `advisory_codes` with the exact intervals in `wall_changes`.
+fn diff_flat(rev_a: &V, rev_b: &V, enclosures: &Set<String>) -> Res<V> {
     let walls_a = rev_a["walls"].as_array().ok_or("REV_A_WALLS")?;
     let walls_b = rev_b["walls"].as_array().ok_or("REV_B_WALLS")?;
     let map_a = build_line_maps(walls_a)?;
@@ -205,6 +299,7 @@ fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
     let mut removed_by_normal: Map<(i128, i128), Vec<(i128, usize, i64, i64, [String; 2])>> = Map::new();
     let mut added_by_normal: Map<(i128, i128), Vec<(i128, usize, i64, i64, [String; 2])>> = Map::new();
     let mut any_wall_host_changed = false;
+    let mut enclosure_host_changed = false;
 
     for lk in all_lines {
         let entry_a = map_a.get(&lk);
@@ -236,6 +331,9 @@ fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
                     l_hc += span;
                     host_changed_span += span;
                     any_wall_host_changed = true;
+                    if ha.iter().chain(hb.iter()).any(|h| enclosures.contains(h)) {
+                        enclosure_host_changed = true;
+                    }
                     line_changes.push(json!({
                         "kind": "host_changed",
                         "line": [lk.nx as i64, lk.ny as i64, lk.c as i64],
@@ -401,11 +499,19 @@ fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
         }
     }
 
-    let issue_gate_blocked = lost_exterior || any_wall_host_changed;
-    let blocked_codes: Vec<&str> = [lost_exterior.then_some("LOST_EXTERIOR"), any_wall_host_changed.then_some("HOST_CHANGED")]
+    let issue_gate_blocked = lost_exterior || enclosure_host_changed;
+    let blocked_codes: Vec<&str> = [lost_exterior.then_some("LOST_EXTERIOR"), enclosure_host_changed.then_some("HOST_CHANGED")]
         .into_iter()
         .flatten()
         .collect();
+    let hop_increase = regressions.iter().any(|r| r["code"] == "HOP_INCREASE");
+    let advisory_codes: Vec<&str> = [
+        (any_wall_host_changed && !enclosure_host_changed).then_some("HOST_CHANGED"),
+        hop_increase.then_some("HOP_INCREASE"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let is_empty_wall_diff = line_changes.is_empty();
 
     Ok(json!({
@@ -432,6 +538,7 @@ fn diff_flat(rev_a: &V, rev_b: &V) -> Res<V> {
         },
         "regressions": regressions,
         "blocked_codes": blocked_codes,
+        "advisory_codes": advisory_codes,
         "issue_gate_blocked": issue_gate_blocked,
     }))
 }

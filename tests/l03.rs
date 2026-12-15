@@ -183,7 +183,10 @@ fn lineage_diff_is_refragmentation_invariant_and_detects_moves() {
     assert_eq!(d_refrag["door_changes"]["modified"].as_array().unwrap().len(), 0);
     assert_eq!(d_refrag["issue_gate_blocked"], false);
 
-    // Opus K5.1: 1-to-1 resized wall with changed host MUST flag host_changed & block issue gate
+    // Opus K5.1: 1-to-1 resized wall with changed host MUST flag host_changed. L0.6: the flag is
+    // advisory unless the wall bounds an exit enclosure (a flat diff has none). Justification: the
+    // 2026-12-14 practitioner audit showed a blocking HOST_CHANGED fires on partition moves and room
+    // renames (false alarms) while missing every lost exit; exit loss is now gated by ibc/1.
     let rev_a = json!({
         "rooms": [{"id": "A", "area": 20.0, "hops": 1}],
         "walls": [{"id": 0, "a": [0, 0], "b": [5000, 0], "rooms": ["A", "B"], "area": 15.0}],
@@ -197,7 +200,8 @@ fn lineage_diff_is_refragmentation_invariant_and_detects_moves() {
     let d_hc = diff(&rev_a, &rev_b).unwrap();
     assert_eq!(d_hc["wall_summary"]["host_changed_span_mm"], 4000);
     assert_eq!(d_hc["wall_summary"]["removed_span_mm"], 1000);
-    assert_eq!(d_hc["issue_gate_blocked"], true);
+    assert_eq!(d_hc["issue_gate_blocked"], false);
+    assert_eq!(d_hc["advisory_codes"], json!(["HOST_CHANGED"]));
 
     // Opus K5.3: parallel wall moved by 300 mm -> detected in moved_walls
     let rev_m = json!({
