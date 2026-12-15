@@ -21,6 +21,13 @@ python tools/strata_check.py model.ifc --base last.ifc --certificates           
 Details, the coverage matrix, the fixed audit counterexamples (CE1, CE3, CE4, CE5) and what still keeps a practitioner in
 Revit: [`docs/V1.md`](docs/V1.md).
 
+## S9: BIMCraft inside Strata
+
+BIMCraft's core is vendored in [`bim/`](bim/VENDOR.md); a BIMCraft model compiles to `building/1` natively
+(`bim/crates/strata-bim`), the kernel gates BIMCraft Central's commits (`STRATA_GATE`), and the rooms-first solver hands
+its plans to BIMCraft as walls, doors and stairs. Design: [`docs/S9.md`](docs/S9.md). The whole system, its soundness
+argument and its limits: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) ([PDF](docs/WHITEPAPER.pdf)).
+
 ## Why
 
 1. **Whole-room proof-carrying compliance over exact geometry.** Every egress distance can emit a `strata.travel_certificate/1` (integer dual potentials + primal witness paths at `0.5 µm` resolution, plus a branch-and-bound triangle cover over exact cleared free space `F_c = R ⊖ K` proving `max_{p in F_c} d(p)` at BOTH `0 mm` and `305 mm` clearance) verified with zero trust by [`verify/check_certificate.py`](verify/check_certificate.py) (standalone or `--input model.json`) and in-browser JS.

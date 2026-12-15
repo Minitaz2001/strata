@@ -106,6 +106,13 @@ def test_relaxing_a_stacked_room_relaxes_its_copies():
     assert sorted((o["room"], o["value"]) for o in ops) == [("L2_BED", 2700), ("L3_BED", 2700), ("L4_BED", 2700)], ops
 
 
+def test_relaxing_a_typical_floor_room_relaxes_its_twins():
+    rooms = [{"id": f"L{k}_A_KIT", "storey": f"L{k}", "min_side_mm": 1800, "min_side_floor_mm": 1500} for k in (2, 3, 4)]
+    rooms.append({"id": "L5_A_KIT", "storey": "L5", "min_side_mm": 2400})  # different value: not a twin of this decision
+    ops = al.DeterministicReviser().revise({"rooms": rooms}, {"conflict": [{"text": "L2_A_KIT min side", "kind": "min_side", "room": "L2_A_KIT"}]})
+    assert sorted(o["room"] for o in ops) == ["L2_A_KIT", "L3_A_KIT", "L4_A_KIT"], ops
+
+
 def test_category_probe_narrows_an_unproved_conflict():
     rv = al.DeterministicReviser()
     state = {**CONFLICT2, "category_probe": ["light"]}

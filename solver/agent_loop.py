@@ -102,8 +102,9 @@ class DeterministicReviser:
 
     @staticmethod
     def expand_stacks(brief: dict, ops: list[dict]) -> list[dict]:
-        """A relaxation reaches every stacked copy of its room (a typical floor is one room per stack): relaxing L2's
-        copy alone only moves the conflict to L3, then L4 (round 2, run3)."""
+        """A relaxation reaches every stacked copy of its room, and every typical-floor twin (the same id after the storey
+        prefix, holding the same value): relaxing L2's copy alone only moves the conflict to L3, then L4 (round 2, run3;
+        S9 walk-up: three iterations for one decision)."""
         by_stack: dict = {}
         for r in brief["rooms"]:
             if r.get("stack"):
@@ -112,15 +113,25 @@ class DeterministicReviser:
         for o in ops:
             out.append(o)
             seen.add((o.get("room"), o.get("field")))
+        def twins(r):
+            # typical floors written out per storey: the same id after the storey prefix (L2_A_KIT, L3_A_KIT, ...)
+            sid = r.get("storey")
+            if not sid or not r["id"].startswith(f"{sid}_"):
+                return []
+            tail = r["id"][len(sid) + 1:]
+            return [x for x in brief["rooms"] if x is not r and x.get("storey") and x["id"] == f"{x['storey']}_{tail}"]
+
         for o in ops:
             r = next((x for x in brief["rooms"] if x["id"] == o.get("room")), None)
-            if r is None or not r.get("stack") or o["op"] not in ("set", "remove"):
+            if r is None or o["op"] not in ("set", "remove"):
                 continue
-            for p in by_stack[r["stack"]]:
+            partners = (by_stack.get(r["stack"], []) if r.get("stack") else []) + twins(r)
+            for p in partners:
                 if (p["id"], o["field"]) in seen or p.get(o["field"]) != r.get(o["field"]):
                     continue
                 seen.add((p["id"], o["field"]))
-                out.append({**o, "room": p["id"], "because": f"stacked with {r['id']} ({r['stack']}): {o.get('because', '')}"})
+                link = f"stacked with {r['id']} ({r['stack']})" if r.get("stack") and p.get("stack") == r["stack"] else f"typical-floor twin of {r['id']}"
+                out.append({**o, "room": p["id"], "because": f"{link}: {o.get('because', '')}"})
         return out
 
     def _revise(self, brief: dict, state: dict) -> list[dict]:

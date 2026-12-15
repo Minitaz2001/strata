@@ -492,6 +492,15 @@ impl Server {
                 return Err((INVALID_PARAMS, format!("`{name}` needs `{key}`")));
             }
         }
+        // Strata vendoring (S9): an argument the tool doesn't take is an error, never ignored. `script {"script": ...}`
+        // (for `text`) ran an empty batch and a central push of it "succeeded" (audit round 2, #11).
+        if let (Some(props), Some(given)) = (tool["inputSchema"]["properties"].as_object(), args.as_object())
+            && tool["inputSchema"]["additionalProperties"] != true
+            && let Some(bad) = given.keys().find(|k| !props.contains_key(k.as_str()))
+        {
+            let known: Vec<&str> = props.keys().map(String::as_str).collect();
+            return Err((INVALID_PARAMS, format!("`{name}` takes no `{bad}` (it takes: {})", known.join(", "))));
+        }
         let read_only = self.read_only_how();
         let b = &mut self.backend;
         if name.starts_with("central_") {

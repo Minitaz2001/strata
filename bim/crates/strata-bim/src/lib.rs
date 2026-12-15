@@ -19,6 +19,9 @@ use bimcraft_core::ids::Guid;
 use bimcraft_core::model::{Element, Model, RoomArea};
 use serde_json::{Value, json};
 
+mod widths;
+pub use widths::{egress_widths, narrowest, width_regressions};
+
 /// Which exterior doors are exits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Exits {
@@ -77,7 +80,7 @@ pub fn global_id(g: Guid) -> String {
 }
 
 /// A Strata id from an IFC GlobalId (`$` is not in Strata's ids; `-` never occurs in a GlobalId, so this is injective).
-fn sid(g: Guid) -> String {
+pub(crate) fn sid(g: Guid) -> String {
     global_id(g).replace('$', "-")
 }
 
@@ -618,16 +621,23 @@ pub fn options_from_env() -> Option<Options> {
 /// change is refused when Strata's revision gate blocks it. A head the kernel can't check holds no proof to lose, so a change
 /// from it is let through (and checked from then on); a change that makes a checkable model uncheckable is refused.
 pub fn central_gate(o: Options) -> bimcraft_core::central::Gate {
-    std::sync::Arc::new(move |head: &Model, after: &Model| {
+    std::sync::Arc::new(move |head: &Model, after_m: &Model| {
         let before = compile(head, &o).and_then(|c| check(&c));
-        let after = compile(after, &o).and_then(|c| check(&c));
+        let after = compile(after_m, &o).and_then(|c| check(&c));
         match (before, after) {
             (Err(_), _) => Ok(()),
             (Ok(_), Err(e)) => Err(format!("STRATA_UNCHECKABLE the change leaves a model the kernel can't check: {e}")),
             (Ok(a), Ok(b)) => {
                 let g = gate(&a, &b)?;
-                if !g.blocked {
+                // a corridor or passageway narrowed below its clear width blocks too (the kernel can't see widths)
+                let wa = compile(head, &o).map(|c| egress_widths(head, &c, &a)).unwrap_or_default();
+                let wb = compile(after_m, &o).map(|c| egress_widths(after_m, &c, &b)).unwrap_or_default();
+                let narrowed = width_regressions(&wa, &wb);
+                if !g.blocked && narrowed.is_empty() {
                     return Ok(());
+                }
+                if !g.blocked {
+                    return Err(format!("STRATA_GATE BLOCKED EGRESS_WIDTH [{}]", narrowed.join("; ")));
                 }
                 let flips: Vec<String> = g.report["ibc"]["flips"]
                     .as_array()
@@ -661,5 +671,8 @@ pub fn summary(m: &Model, o: &Options) -> Result<Value, String> {
             json!({"storey": s["storey"], "open": open, "max_exit_access_travel_m": s["max_exit_access_travel_m"], "occupant_load": s["occupant_load"]})
         })
         .collect();
-    Ok(json!({"pass": out["ibc"]["pass"], "storeys": storeys, "warnings": out["ibc"]["warnings"], "notes": c.map["notes"]}))
+    let widths = egress_widths(m, &c, &out);
+    let widths_ok = widths.iter().all(|w| w["verdict"] == "pass");
+    Ok(json!({"pass": out["ibc"]["pass"].as_bool().unwrap_or(false) && widths_ok, "kernel_pass": out["ibc"]["pass"],
+        "storeys": storeys, "egress_widths": widths, "warnings": out["ibc"]["warnings"], "notes": c.map["notes"]}))
 }

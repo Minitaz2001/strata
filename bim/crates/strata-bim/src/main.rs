@@ -78,14 +78,36 @@ fn run() -> Result<bool, String> {
             println!("  note: {n}");
         }
     }
+    let widths = strata_bim::egress_widths(&m, &c, &res);
+    write(&out, "egress_widths.json", &serde_json::json!(widths))?;
+    let mut widths_ok = true;
+    for w in &widths {
+        widths_ok &= w["verdict"] == "pass";
+        println!(
+            "  width: {} {} ({}) clear {} mm, needs {} mm ({}): {}",
+            w["storey"].as_str().unwrap_or(""),
+            w["name"].as_str().unwrap_or(""),
+            w["role"].as_str().unwrap_or(""),
+            w["clear_mm"],
+            w["need_mm"],
+            w["rule"].as_str().unwrap_or(""),
+            w["verdict"].as_str().unwrap_or("")
+        );
+    }
+    let pass = pass && widths_ok;
     let mut clear = true;
     if let Some(b) = base {
         let bm = load(&b)?;
-        let bres = check(&compile(&bm, &o)?)?;
+        let bc = compile(&bm, &o)?;
+        let bres = check(&bc)?;
+        let narrowed = strata_bim::width_regressions(&strata_bim::egress_widths(&bm, &bc, &bres), &widths);
         write(&out, "base.out.json", &bres)?;
         let g = gate(&bres, &res)?;
         write(&out, "gate.json", &g.report)?;
-        clear = !g.blocked;
+        clear = !g.blocked && narrowed.is_empty();
+        if !narrowed.is_empty() {
+            println!("gate: BLOCKED EGRESS_WIDTH [{}]", narrowed.join("; "));
+        }
         println!(
             "gate vs {}: {}{}",
             b.display(),

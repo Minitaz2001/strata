@@ -22,7 +22,7 @@ Strata's own.
 The desktop apps and UI (`apps/bimcraft`, `crates/ui-egui`, `crates/ui-rune`, `vendor/egui-winit`), the AI assistant
 (`crates/assistant`), the Revit reader (`crates/rvt`, Apache-2.0 only) and DWG bridge (`crates/dwg`, over MPL-2.0
 acadrust), OpenStreetMap fetching (`crates/geofetch`), docs, website, packaging. The CLI is built without its `rvt` and
-`dwg` features (their `cfg` blocks remain and compile out).
+`dwg` features (their `cfg` blocks remain and compile out); the CLI's `tests/dwg.rs`, which needs the DWG bridge, is removed.
 
 Not yet pruned inside `crates/core`: the modules the round-2 audit marked for removal (Brazilian MEP sizing `drainage`,
 `water`, `nbr5410`, `hydrant`, `reservoir`, `storm`, `dps`, `dr`; `rebar`, `reinforce`, `steel`, `framing`, `curtain`,
@@ -40,6 +40,8 @@ Each is marked in place.
   `Model::check` on every batch's result, and the `Rejected::Gated { why, since }` refusal. Without a registered gate,
   Central behaves exactly as upstream.
 - `apps/bimcraft-cli/src/main.rs`: `STRATA_GATE=sprinklered|unsprinklered|on` registers Strata's gate at startup.
+- `apps/bimcraft-cli/src/mcp.rs`: a tool call with an argument the tool's schema doesn't list is refused (audit round 2
+  #11: `script {"script": ...}` ran an empty batch).
 - `apps/bimcraft-cli/src/mcp.rs`, `mcp/central.rs`: the `strata_check` tool (the kernel's verdict on the session's model,
   or a central copy with its pending work).
 

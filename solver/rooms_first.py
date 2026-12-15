@@ -62,6 +62,8 @@ class Model:
         w_ = walls_of(self.b)
         # one interior wall's thickness: what a clear dimension or a door's span loses to the walls at its two ends
         self.t_in = max(w_["demising"], w_["partition"]) if w_ else 0
+        party = set(self.b.get("party", []))
+        self.t_edge = {e: (w_["party"] if e in party else w_["exterior"]) for e in ("west", "east", "front", "rear")} if w_ else None
         self.storeys = self.b.get("storeys") or [self.b.get("storey", {"id": "L1", "z_mm": 0, "height_mm": 3000})]
         sids = [st["id"] for st in self.storeys]
         self.storey_of = {r["id"]: sids.index(r.get("storey", sids[0])) for r in self.b["rooms"]}
@@ -168,8 +170,20 @@ class Model:
                 clear = " clear" if self.t_in else ""
                 L = self.lit(f"{rid} at least {r['min_side_mm']} mm{clear} wide", kind="min_side", room=rid)
                 s_ = self.u(r["min_side_mm"] + self.t_in)
-                m.Add(w >= s_).OnlyEnforceIf(L)
-                m.Add(h >= s_).OnlyEnforceIf(L)
+                if self.t_edge:
+                    # edge-aware: a side on the lot boundary loses half the exterior / party wall there, not half an
+                    # interior one (S9: a passageway against the party wall came out 1045 mm clear for 1118 asked)
+                    extra = {}
+                    for side, var, val in (("west", "x0", 0), ("east", "x1", W), ("front", "y0", 0), ("rear", "y1", H)):
+                        b_ = m.NewBoolVar(f"on_{side}_{rid}")
+                        m.Add(v[var] == val).OnlyEnforceIf(b_)
+                        m.Add(v[var] != val).OnlyEnforceIf(b_.Not())
+                        extra[side] = (b_, self.u(max(0, self.t_edge[side] - self.t_in) / 2))
+                    m.Add(w >= s_ + extra["west"][1] * extra["west"][0] + extra["east"][1] * extra["east"][0]).OnlyEnforceIf(L)
+                    m.Add(h >= s_ + extra["front"][1] * extra["front"][0] + extra["rear"][1] * extra["rear"][0]).OnlyEnforceIf(L)
+                else:
+                    m.Add(w >= s_).OnlyEnforceIf(L)
+                    m.Add(h >= s_).OnlyEnforceIf(L)
             if not r.get("filler") and "fixed" not in r:
                 m.Add(w >= 1)
                 m.Add(h >= 1)
