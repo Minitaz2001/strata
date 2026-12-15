@@ -1,0 +1,440 @@
+"""Rooms-first solver v0: an intent graph -> a rectilinear plan (OR-Tools CP-SAT) -> building/1 -> the Strata kernel.
+
+    python solver/rooms_first.py brief.json [--out-dir out] [--time 60]
+
+The brief (`strata.intent/1`) says WHAT the floor must hold, not where:
+  lot [x0, y0, x1, y1] mm; quantum_mm (coordinate grid; must divide the lot); storey {id, z_mm, height_mm};
+  rooms[]: {id, name?, fixed?: [x0,y0,x1,y1], zone?: [x0,y0,x1,y1] (roughly where it goes), area_m2?: [min, max],
+            min_side_mm?, light?: [edges], filler?: true,
+            + any building/1 room tags (occupancy, tenancy, load_factor_ft2, corridor, exit_enclosure, ...)}
+  links[]: {a, b, door_mm?: w | open_mm?: w}  rooms that must share a wall long enough for a door (or an open boundary)
+  exits[]: {room, edge: front|rear|west|east, door_mm}  exterior exit doors on the lot boundary
+  code: passed through to building/1 (the kernel derives limits from data/ibc2021.json)
+Edges: front = y0, rear = y1, west = x0, east = x1. `light` lists the edges a room's daylight may come from.
+
+The solver is not sound and does not need to be: it optimises cheap targets (areas near the middle of their range,
+little leftover), and the kernel certifies the result or says why not. Every requirement is a CP-SAT assumption
+literal, so an infeasible brief returns a MINIMAL set of requirements that cannot all hold (deletion-based MUS over the
+solver's sufficient assumptions), named in the brief's own words.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from ortools.sat.python import cp_model
+
+ROOT = Path(__file__).resolve().parents[1]
+EXE = ROOT / "target" / "release" / ("strata-l0.exe" if sys.platform == "win32" else "strata-l0")
+JAMB_MM = 100
+LIGHT_MIN_MM = 1500  # least window wall a lit room needs on its light edge
+TAGS = ("occupancy", "tenancy", "load_factor", "load_factor_ft2", "corridor", "exit_enclosure", "exit_passageway",
+        "exit_discharge_area", "occupiable", "scissor_group")
+
+
+class Model:
+    def __init__(self, brief: dict):
+        self.b = brief
+        q = brief.get("quantum_mm", 60)
+        x0, y0, x1, y1 = brief["lot"]
+        if (x1 - x0) % q or (y1 - y0) % q:
+            raise SystemExit(f"quantum_mm {q} must divide the lot {x1 - x0} x {y1 - y0}")
+        self.q, self.lot = q, (x0, y0, x1, y1)
+        self.W, self.H = (x1 - x0) // q, (y1 - y0) // q
+        self.m = cp_model.CpModel()
+        self.req: list[tuple[str, object]] = []  # (requirement text, assumption literal)
+        self.R: dict[str, dict] = {}
+        self.build()
+
+    def u(self, mm: float, up=True) -> int:
+        return math.ceil(mm / self.q) if up else math.floor(mm / self.q)
+
+    def lit(self, text: str):
+        v = self.m.NewBoolVar(text[:60])
+        self.req.append((text, v))
+        return v
+
+    def build(self):
+        m, W, H = self.m, self.W, self.H
+        x0l, y0l = self.lot[0], self.lot[1]
+        areas, fill_areas = [], []
+        # variable grid (Wu et al. 2018 style): K vertical and M horizontal cut lines, free to move (zero-width columns
+        # allowed); each room claims a block of cells, and "the rooms fill the lot" is "every cell has exactly one room"
+        g = self.b.get("grid", {})
+        K, Mr = g.get("cols", 8), g.get("rows", 16)
+        X = [m.NewIntVar(0, W, f"X{i}") for i in range(K + 1)]
+        Y = [m.NewIntVar(0, H, f"Y{j}") for j in range(Mr + 1)]
+        m.Add(X[0] == 0)
+        m.Add(X[K] == W)
+        m.Add(Y[0] == 0)
+        m.Add(Y[Mr] == H)
+        for i in range(K):
+            m.Add(X[i] <= X[i + 1])
+        for j in range(Mr):
+            m.Add(Y[j] <= Y[j + 1])
+        cover: dict[tuple[int, int], list] = {(i, j): [] for i in range(K) for j in range(Mr)}
+
+        def span(lo, hi, n, tag):
+            bs = []
+            for i in range(n):
+                b1, b2, x = m.NewBoolVar(""), m.NewBoolVar(""), m.NewBoolVar(f"{tag}{i}")
+                m.Add(lo <= i).OnlyEnforceIf(b1)
+                m.Add(lo > i).OnlyEnforceIf(b1.Not())
+                m.Add(hi >= i + 1).OnlyEnforceIf(b2)
+                m.Add(hi < i + 1).OnlyEnforceIf(b2.Not())
+                m.AddBoolAnd([b1, b2]).OnlyEnforceIf(x)
+                m.AddBoolOr([b1.Not(), b2.Not()]).OnlyEnforceIf(x.Not())
+                bs.append(x)
+            return bs
+
+        for r in self.b["rooms"]:
+            rid = r["id"]
+            pres = None
+            v = {k: m.NewIntVar(0, W if k[0] == "x" else H, f"{k}_{rid}") for k in ("x0", "x1", "y0", "y1")}
+            cl, cr = m.NewIntVar(0, K, f"cl_{rid}"), m.NewIntVar(0, K, f"cr_{rid}")
+            rl, rr = m.NewIntVar(0, Mr, f"rl_{rid}"), m.NewIntVar(0, Mr, f"rr_{rid}")
+            m.AddElement(cl, X, v["x0"])
+            m.AddElement(cr, X, v["x1"])
+            m.AddElement(rl, Y, v["y0"])
+            m.AddElement(rr, Y, v["y1"])
+            if r.get("filler"):
+                m.Add(cl <= cr)
+                m.Add(rl <= rr)
+            else:
+                m.Add(cl < cr)
+                m.Add(rl < rr)
+            inx, iny = span(cl, cr, K, f"inx_{rid}_"), span(rl, rr, Mr, f"iny_{rid}_")
+            for i in range(K):
+                for j in range(Mr):
+                    c = m.NewBoolVar("")
+                    m.AddBoolAnd([inx[i], iny[j]]).OnlyEnforceIf(c)
+                    m.AddBoolOr([inx[i].Not(), iny[j].Not()]).OnlyEnforceIf(c.Not())
+                    cover[(i, j)].append(c)
+            w = m.NewIntVar(0, W, f"w_{rid}")
+            h = m.NewIntVar(0, H, f"h_{rid}")
+            m.Add(w == v["x1"] - v["x0"])
+            m.Add(h == v["y1"] - v["y0"])
+            a = m.NewIntVar(0, W * H, f"a_{rid}")
+            m.AddMultiplicationEquality(a, [w, h])
+            if r.get("filler"):
+                fill_areas.append(a)
+            areas.append(a)
+            if "fixed" in r:
+                fx0, fy0, fx1, fy1 = r["fixed"]
+                L = self.lit(f"{rid} is pinned at {r['fixed']}")
+                for key, val in (("x0", fx0 - x0l), ("x1", fx1 - x0l), ("y0", fy0 - y0l), ("y1", fy1 - y0l)):
+                    if val % self.q:
+                        raise SystemExit(f"{rid} fixed coordinate {val} not on the {self.q} mm quantum")
+                    m.Add(v[key] == val // self.q).OnlyEnforceIf(L)
+            if "zone" in r:
+                zx0, zy0, zx1, zy1 = r["zone"]
+                L = self.lit(f"{rid} inside its zone {r['zone']}")
+                m.Add(v["x0"] >= self.u(zx0 - x0l)).OnlyEnforceIf(L)
+                m.Add(v["y0"] >= self.u(zy0 - y0l)).OnlyEnforceIf(L)
+                m.Add(v["x1"] <= self.u(zx1 - x0l, up=False)).OnlyEnforceIf(L)
+                m.Add(v["y1"] <= self.u(zy1 - y0l, up=False)).OnlyEnforceIf(L)
+            if "area_m2" in r:
+                lo, hi = r["area_m2"]
+                L = self.lit(f"{rid} area {lo}-{hi} m2")
+                qq = self.q * self.q
+                m.Add(a >= math.ceil(lo * 1e6 / qq)).OnlyEnforceIf(L)
+                m.Add(a <= math.floor(hi * 1e6 / qq)).OnlyEnforceIf(L)
+            if "min_side_mm" in r:
+                L = self.lit(f"{rid} at least {r['min_side_mm']} mm wide")
+                s_ = self.u(r["min_side_mm"])
+                m.Add(w >= s_).OnlyEnforceIf(L)
+                m.Add(h >= s_).OnlyEnforceIf(L)
+            if not r.get("filler") and "fixed" not in r:
+                m.Add(w >= 1)
+                m.Add(h >= 1)
+            self.R[rid] = {"v": v, "w": w, "h": h, "a": a, "pres": pres, "spec": r}
+            if r.get("light"):
+                L = self.lit(f"{rid} daylight from {'/'.join(r['light'])}")
+                self.edge_contact(rid, r["light"], self.u(LIGHT_MIN_MM), L)
+        Lt = self.lit("the rooms fill the lot")
+        for cell in cover.values():
+            m.Add(sum(cell) == 1).OnlyEnforceIf(Lt)
+        m.Add(sum(areas) == W * H).OnlyEnforceIf(Lt)  # implied; helps propagation
+        for lk in self.b.get("links", []):
+            need = (lk.get("door_mm") or lk.get("open_mm") or 900) + (2 * JAMB_MM if lk.get("door_mm") else 0)
+            kind = f"a {lk['door_mm']} mm door" if lk.get("door_mm") else f"a {lk.get('open_mm', 900)} mm opening"
+            L = self.lit(f"{lk['a']} next to {lk['b']} with {kind}")
+            lk["_sides"] = self.adjacent(lk["a"], lk["b"], self.u(need), L)
+        for ex in self.b.get("exits", []):
+            L = self.lit(f"{ex['room']} has a {ex['door_mm']} mm exit door on the {ex['edge']}")
+            self.edge_contact(ex["room"], [ex["edge"]], self.u(ex["door_mm"] + 2 * JAMB_MM), L)
+        # objective: areas near the middle of their ranges, little leftover
+        dev = []
+        for rid, R in self.R.items():
+            r = R["spec"]
+            if "area_m2" in r:
+                t = round(sum(r["area_m2"]) / 2 * 1e6 / self.q ** 2)
+                d = m.NewIntVar(0, W * H, f"d_{rid}")
+                m.AddAbsEquality(d, R["a"] - t)
+                dev.append(d)
+        m.Minimize(sum(dev) + 4 * sum(fill_areas))
+
+    def edge_contact(self, rid, edges, need, L):
+        m, R = self.m, self.R[rid]["v"]
+        bs = []
+        for e in edges:
+            b = m.NewBoolVar(f"{rid}_{e}")
+            if e == "front":
+                m.Add(R["y0"] == 0).OnlyEnforceIf(b)
+                m.Add(R["x1"] - R["x0"] >= need).OnlyEnforceIf(b)
+            elif e == "rear":
+                m.Add(R["y1"] == self.H).OnlyEnforceIf(b)
+                m.Add(R["x1"] - R["x0"] >= need).OnlyEnforceIf(b)
+            elif e == "west":
+                m.Add(R["x0"] == 0).OnlyEnforceIf(b)
+                m.Add(R["y1"] - R["y0"] >= need).OnlyEnforceIf(b)
+            elif e == "east":
+                m.Add(R["x1"] == self.W).OnlyEnforceIf(b)
+                m.Add(R["y1"] - R["y0"] >= need).OnlyEnforceIf(b)
+            else:
+                raise SystemExit(f"unknown edge {e}")
+            bs.append(b)
+        m.AddBoolOr(bs).OnlyEnforceIf(L)
+        self.R[rid].setdefault("edge_bools", {}).update(dict(zip(edges, bs)))
+
+    def adjacent(self, a, b, need, L):
+        m = self.m
+        A, B = self.R[a]["v"], self.R[b]["v"]
+        sides = {}
+        for name, (eq_l, eq_r, lo_a, hi_a, lo_b, hi_b) in {
+            "a_west_of_b": (A["x1"], B["x0"], A["y0"], A["y1"], B["y0"], B["y1"]),
+            "b_west_of_a": (B["x1"], A["x0"], A["y0"], A["y1"], B["y0"], B["y1"]),
+            "a_south_of_b": (A["y1"], B["y0"], A["x0"], A["x1"], B["x0"], B["x1"]),
+            "b_south_of_a": (B["y1"], A["y0"], A["x0"], A["x1"], B["x0"], B["x1"]),
+        }.items():
+            s = m.NewBoolVar(f"{a}_{b}_{name}")
+            m.Add(eq_l == eq_r).OnlyEnforceIf(s)
+            top = m.NewIntVar(0, max(self.W, self.H), "")
+            bot = m.NewIntVar(0, max(self.W, self.H), "")
+            m.AddMinEquality(top, [hi_a, hi_b])
+            m.AddMaxEquality(bot, [lo_a, lo_b])
+            m.Add(top - bot >= need).OnlyEnforceIf(s)
+            sides[name] = s
+        m.AddBoolOr(list(sides.values())).OnlyEnforceIf(L)
+        return sides
+
+    def solve(self, seconds: float):
+        lits = [v for _, v in self.req]
+        self.m.AddAssumptions(lits)
+        s = solver(seconds)
+        st = s.Solve(self.m)
+        return s, st
+
+
+def solver(seconds: float) -> cp_model.CpSolver:
+    s = cp_model.CpSolver()
+    s.parameters.max_time_in_seconds = seconds
+    s.parameters.num_workers = 8
+    s.parameters.use_energetic_reasoning_in_no_overlap_2d = True
+    s.parameters.use_timetabling_in_no_overlap_2d = True
+    return s
+
+
+def minimal_conflict(brief: dict, seconds: float, trial_seconds: float = 15.0) -> list[str]:
+    """Deletion-based MUS: start from CP-SAT's sufficient assumptions, drop each requirement that is not needed."""
+    M = Model(brief)
+    s, st = M.solve(seconds)
+    if st != cp_model.INFEASIBLE:
+        return []
+    by_var = {v.Index(): k for k, (_, v) in enumerate(M.req)}
+    core_idx = [by_var[i] for i in s.SufficientAssumptionsForInfeasibility() if i in by_var]
+    names = [t for t, _ in M.req]
+    i = 0
+    while i < len(core_idx):
+        trial = core_idx[:i] + core_idx[i + 1:]
+        M2 = Model(brief)
+        lits = [M2.req[j][1] for j in trial]
+        M2.m.ClearAssumptions()
+        M2.m.AddAssumptions(lits)
+        # requirements outside the trial are dropped: fix their literals false so they cannot help or hurt
+        for j, (_, v) in enumerate(M2.req):
+            if j not in trial:
+                M2.m.Add(v == 0)
+        # a trial that is not proved infeasible in time keeps its requirement: the set stays a valid conflict,
+        # possibly not minimal (reported as such)
+        s2 = solver(trial_seconds)
+        st2 = s2.Solve(M2.m)
+        if st2 == cp_model.INFEASIBLE:
+            core_idx = trial
+        else:
+            i += 1
+    return [names[j] for j in core_idx]
+
+
+def to_building(brief: dict, M: Model, s: cp_model.CpSolver) -> tuple[dict, dict]:
+    q, (lx, ly, _, _) = M.q, M.lot
+    rect = {}
+    for rid, R in M.R.items():
+        if R["pres"] is not None and not s.Value(R["pres"]):
+            continue
+        v = R["v"]
+        r = [lx + s.Value(v["x0"]) * q, ly + s.Value(v["y0"]) * q, lx + s.Value(v["x1"]) * q, ly + s.Value(v["y1"]) * q]
+        if r[2] > r[0] and r[3] > r[1]:
+            rect[rid] = r
+    pts: set[tuple[int, int]] = set()
+    for r in rect.values():
+        pts |= {(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])}
+    doors, virtual = [], []
+    # shared segment of two rectangles (the line, interval) -> door / opening in its middle
+    def shared(a, b):
+        A, B = rect[a], rect[b]
+        for (x, lo, hi) in ((A[2], max(A[1], B[1]), min(A[3], B[3])) if A[2] == B[0] else (None, 0, 0),
+                            (A[0], max(A[1], B[1]), min(A[3], B[3])) if A[0] == B[2] else (None, 0, 0)):
+            if x is not None and hi > lo:
+                return ("v", x, lo, hi)
+        for (y, lo, hi) in ((A[3], max(A[0], B[0]), min(A[2], B[2])) if A[3] == B[1] else (None, 0, 0),
+                            (A[1], max(A[0], B[0]), min(A[2], B[2])) if A[1] == B[3] else (None, 0, 0)):
+            if y is not None and hi > lo:
+                return ("h", y, lo, hi)
+        return None
+    for k, lk in enumerate(brief.get("links", [])):
+        if lk["a"] not in rect or lk["b"] not in rect:
+            continue
+        sh = shared(lk["a"], lk["b"])
+        if sh is None:
+            continue
+        if lk.get("door_mm"):
+            o, c, lo, hi = sh
+            mid = (lo + hi) // 2
+            w = lk["door_mm"]
+            p, r_ = (mid - w // 2, mid - w // 2 + w)
+            a, b = ((c, p), (c, r_)) if o == "v" else ((p, c), (r_, c))
+            pts |= {a, b}
+            d = {"id": lk.get("id", f"D_{lk['a']}_{lk['b']}"), "a": a, "b": b, "height": 2100, "rooms": [lk["a"], lk["b"]],
+                 "clear_width_mm": w - 50}
+            doors.append(d)
+        else:
+            virtual.append([lk["a"], lk["b"]])
+    for ex in brief.get("exits", []):
+        r = rect[ex["room"]]
+        w = ex["door_mm"]
+        if ex["edge"] in ("front", "rear"):
+            y = r[1] if ex["edge"] == "front" else r[3]
+            mid = (r[0] + r[2]) // 2
+            a, b = (mid - w // 2, y), (mid - w // 2 + w, y)
+        else:
+            x = r[0] if ex["edge"] == "west" else r[2]
+            mid = (r[1] + r[3]) // 2
+            a, b = (x, mid - w // 2), (x, mid - w // 2 + w)
+        pts |= {a, b}
+        doors.append({"id": f"X_{ex['room']}", "a": a, "b": b, "height": 2100, "rooms": [ex["room"], "OUT"],
+                      "exit": {"kind": "public_way"}, "clear_width_mm": w - 50})
+    vid = lambda p: f"v{p[0]}_{p[1]}".replace("-", "m")
+    verts = {vid(p): list(p) for p in pts}
+    for d in doors:
+        d["a"], d["b"] = vid(tuple(d["a"])), vid(tuple(d["b"]))
+    rooms = []
+    spec = {r["id"]: r for r in brief["rooms"]}
+    for rid, r in rect.items():
+        x0, y0, x1, y1 = r
+        bound = [p for p in pts if (x0 <= p[0] <= x1 and y0 <= p[1] <= y1) and (p[0] in (x0, x1) or p[1] in (y0, y1))]
+        # CCW from (x0, y0): bottom edge by x, right edge by y, top edge by -x, left edge by -y
+        def key(p):
+            x, y = p
+            if y == y0 and x < x1:
+                return (0, x)
+            if x == x1 and y < y1:
+                return (1, y)
+            if y == y1 and x > x0:
+                return (2, -x)
+            return (3, -y)
+        loop = [vid(p) for p in sorted(bound, key=key)]
+        room = {"id": rid, "loop": loop}
+        sp = spec[rid]
+        if sp.get("name"):
+            room["name"] = sp["name"]
+        for t in TAGS:
+            if t in sp:
+                room[t] = sp[t]
+        if sp.get("filler"):
+            room.setdefault("occupiable", False)
+        rooms.append(room)
+    st = dict(brief.get("storey", {"id": "L1", "z_mm": 0, "height_mm": 3000}))
+    st.update(rooms=rooms, doors=doors)
+    if virtual:
+        st["virtual"] = virtual
+    doc = {"schema": "building/1", "vertices": verts, "storeys": [st], "certificates": True}
+    if brief.get("code"):
+        doc["code"] = brief["code"]
+    return doc, rect
+
+
+def svg(rect: dict, doc: dict, lot, path: Path, title: str):
+    x0, y0, x1, y1 = lot
+    sc = 0.025
+    W, H = (x1 - x0) * sc, (y1 - y0) * sc
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W + 40:.0f}" height="{H + 60:.0f}" font-family="sans-serif" font-size="9">',
+           f'<text x="20" y="16" font-size="11">{title}</text><g transform="translate(20,{H + 40:.1f}) scale(1,-1)">']
+    for rid, r in rect.items():
+        fill = "#e8e4da" if doc and any(rm["id"] == rid and rm.get("exit_enclosure") for rm in doc["storeys"][0]["rooms"]) else "#fafaf7"
+        out.append(f'<rect x="{(r[0] - x0) * sc:.1f}" y="{(r[1] - y0) * sc:.1f}" width="{(r[2] - r[0]) * sc:.1f}" height="{(r[3] - r[1]) * sc:.1f}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
+    for d in doc["storeys"][0]["doors"]:
+        a, b = doc["vertices"][d["a"]], doc["vertices"][d["b"]]
+        out.append(f'<line x1="{(a[0] - x0) * sc:.1f}" y1="{(a[1] - y0) * sc:.1f}" x2="{(b[0] - x0) * sc:.1f}" y2="{(b[1] - y0) * sc:.1f}" stroke="{"#c0392b" if "OUT" in d["rooms"] else "#2e86c1"}" stroke-width="3.5"/>')
+    out.append("</g>")
+    for rid, r in rect.items():
+        cx, cy = ((r[0] + r[2]) / 2 - x0) * sc + 20, H + 40 - ((r[1] + r[3]) / 2 - y0) * sc
+        area = (r[2] - r[0]) * (r[3] - r[1]) / 1e6
+        out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle">{rid}</text><text x="{cx:.1f}" y="{cy + 10:.1f}" text-anchor="middle" fill="#666">{area:.1f} m²</text>')
+    out.append("</svg>")
+    path.write_text("\n".join(out), encoding="utf-8")
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("brief")
+    ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--time", type=float, default=60.0)
+    a = ap.parse_args(argv[1:])
+    brief = json.loads(Path(a.brief).read_text(encoding="utf-8"))
+    od = Path(a.out_dir or Path(a.brief).with_suffix(""))
+    od.mkdir(parents=True, exist_ok=True)
+    t = time.time()
+    M = Model(brief)
+    s, st = M.solve(a.time)
+    name = s.StatusName(st)
+    report = {"brief": a.brief, "status": name, "solve_s": round(time.time() - t, 2), "requirements": len(M.req)}
+    if st == cp_model.INFEASIBLE:
+        t2 = time.time()
+        report["minimal_conflict"] = minimal_conflict(brief, a.time)
+        report["conflict_s"] = round(time.time() - t2, 2)
+        print(f"INFEASIBLE in {report['solve_s']} s. These requirements cannot all hold (minimal set, {report['conflict_s']} s):")
+        for c in report["minimal_conflict"]:
+            print("  -", c)
+    elif st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        doc, rect = to_building(brief, M, s)
+        (od / "plan.building.json").write_text(json.dumps(doc, indent=1), encoding="utf-8")
+        r = subprocess.run([str(EXE), str(od / "plan.building.json")], capture_output=True, text=True)
+        out = json.loads(r.stdout)
+        (od / "plan.out.json").write_text(json.dumps(out), encoding="utf-8")
+        if "error" in out:
+            report["kernel_error"] = out["error"]
+            print("kernel rejected the plan:", out["error"])
+        else:
+            ib = out.get("ibc") or {}
+            report.update(kernel_pass=ib.get("pass"), failing_codes=ib.get("failing_codes"),
+                          predicates={x["storey"]: x["predicates"] for x in ib.get("storeys", [])},
+                          rooms={rid: [round(v, 0) for v in r_] for rid, r_ in rect.items()},
+                          diagnostics=out.get("diagnostics", []))
+            print(f"{name} in {report['solve_s']} s; kernel: {'PASS' if ib.get('pass') else 'NOT PASSING ' + ', '.join(ib.get('failing_codes', []))}")
+            for x in ib.get("storeys", []):
+                print("  ", x["storey"], x["predicates"])
+        svg(rect, doc, M.lot, od / "plan.svg", f"{Path(a.brief).stem}: {name}, kernel {'PASS' if report.get('kernel_pass') else 'not passing'}")
+    else:
+        print("no answer within the time limit:", name)
+    (od / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
