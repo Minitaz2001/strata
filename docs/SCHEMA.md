@@ -1,4 +1,4 @@
-# Strata Schema Reference (L0.8)
+# Strata Schema Reference (1.0)
 
 All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers match `[A-Za-z0-9_.-]{1,64}` and cannot be `"OUT"`.
 

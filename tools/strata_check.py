@@ -51,7 +51,7 @@ def compile_doc(doc: dict, path: Path) -> dict:
     return out
 
 
-def topics_from(out: dict, ids: dict, gate: dict | None) -> list[dict]:
+def topics_from(out: dict, ids: dict, gate: dict | None, doc: dict) -> list[dict]:
     rooms, doors = ids["rooms"], ids["doors"]
     t: list[dict] = []
     ibc = out.get("ibc") or {}
@@ -101,8 +101,21 @@ def topics_from(out: dict, ids: dict, gate: dict | None) -> list[dict]:
     if gate is not None:
         for c in gate.get("blocked_codes", []):
             t.append({"type": "Issue", "title": f"GATE BLOCKED: {c}", "desc": f"The change from the base revision regresses {c}; see the diff report.", "rooms": [], "doors": []})
+    # plan extent (mm) and floor level of everything a topic names, for its camera
+    V = doc["vertices"]
+    where: dict[str, tuple[list, int]] = {}
+    for st in doc["storeys"]:
+        for r in st["rooms"]:
+            where[r["id"]] = ([V[v] for v in r["loop"]], st["z_mm"])
+        for d in st["doors"]:
+            where[d["id"]] = ([V[d["a"]], V[d["b"]]], st["z_mm"])
+    every = [p for pts, _ in where.values() for p in pts] or [[0, 0]]
     for tp in t:
         tp["guids"] = [g for g in [rooms.get(r) for r in tp["rooms"]] + [doors.get(d) for d in tp["doors"]] if g]
+        named = [where[x] for x in tp["rooms"] + tp["doors"] if x in where]
+        pts = [p for ps, _ in named for p in ps] or every
+        zf = max((zz for _, zz in named), default=0)
+        tp["extent"] = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts), zf)
     return t
 
 
@@ -117,11 +130,17 @@ def write_bcf(topics: list[dict], path: Path) -> None:
         for tp in topics:
             g, vg = str(uuid.uuid4()), str(uuid.uuid4())
             comps = "".join(f'        <Component IfcGuid="{escape(x)}" />\n' for x in tp["guids"])
-            vp = ""
-            if comps:
-                z.writestr(f"{g}/viewpoint.bcfv", f'<?xml version="1.0" encoding="UTF-8"?>\n<VisualizationInfo Guid="{vg}">\n  <Components>\n'
-                           f"    <Selection>\n{comps}    </Selection>\n    <Visibility DefaultVisibility=\"true\" />\n  </Components>\n</VisualizationInfo>\n")
-                vp = f'    <Viewpoints>\n      <ViewPoint Guid="{vg}">\n        <Viewpoint>viewpoint.bcfv</Viewpoint>\n      </ViewPoint>\n    </Viewpoints>\n'
+            # a top-down orthogonal camera over what the topic names (metres, the IFC's internal origin)
+            x0, y0, x1, y1, zf = tp["extent"]
+            cx, cy, cz = (x0 + x1) / 2000, (y0 + y1) / 2000, zf / 1000 + 20.0
+            span = max(x1 - x0, y1 - y0, 4000) * 1.3 / 1000
+            cam = (f"  <OrthogonalCamera>\n    <CameraViewPoint><X>{cx:.3f}</X><Y>{cy:.3f}</Y><Z>{cz:.3f}</Z></CameraViewPoint>\n"
+                   "    <CameraDirection><X>0</X><Y>0</Y><Z>-1</Z></CameraDirection>\n    <CameraUpVector><X>0</X><Y>1</Y><Z>0</Z></CameraUpVector>\n"
+                   f"    <ViewToWorldScale>{span:.3f}</ViewToWorldScale>\n    <AspectRatio>1.6</AspectRatio>\n  </OrthogonalCamera>\n")
+            sel = f"    <Selection>\n{comps}    </Selection>\n" if comps else ""
+            z.writestr(f"{g}/viewpoint.bcfv", f'<?xml version="1.0" encoding="UTF-8"?>\n<VisualizationInfo Guid="{vg}">\n  <Components>\n'
+                       f"{sel}    <Visibility DefaultVisibility=\"true\" />\n  </Components>\n{cam}</VisualizationInfo>\n")
+            vp = f'    <Viewpoints>\n      <ViewPoint Guid="{vg}">\n        <Viewpoint>viewpoint.bcfv</Viewpoint>\n      </ViewPoint>\n    </Viewpoints>\n'
             z.writestr(f"{g}/markup.bcf", '<?xml version="1.0" encoding="UTF-8"?>\n<Markup>\n'
                        f'  <Topic Guid="{g}" TopicType="{escape(tp["type"])}" TopicStatus="Open">\n'
                        f"    <Title>{escape(tp['title'][:250])}</Title>\n    <Labels>\n      <Label>strata</Label>\n    </Labels>\n"
@@ -164,7 +183,7 @@ def main(argv: list[str]) -> int:
         r = subprocess.run([str(EXE), "--diff", str(od / "base.out.json"), str(od / "model.out.json")], capture_output=True, text=True)
         gate = json.loads(r.stdout)
         (od / "gate.json").write_text(json.dumps(gate, indent=1), encoding="utf-8")
-    topics = topics_from(out, meta["ids"], gate)
+    topics = topics_from(out, meta["ids"], gate, doc)
     write_bcf(topics, od / "issues.bcf")
 
     ibc = out.get("ibc") or {}

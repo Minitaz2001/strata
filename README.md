@@ -6,6 +6,21 @@ Strata compiles a building into parallel exact geometric structures cross-checke
 
 **Open [`studio/Strata-Studio.html`](studio/Strata-Studio.html) in any modern browser.** It is one offline file: the release WASM kernel and six fixtures (including the 6-storey Brooklyn walk-up) are embedded, with no server, CDN, or `node_modules`. Every number on screen—including the in-browser certificate verifier and IFCX export—runs live in your tab.
 
+## 1.0: a proof kernel under an authoring tool
+
+The Revit layer (wall types and joins, door/window families, levels, grids, rooms, schedules, plans/sections/sheets, IFC
+and `.rvt` exchange) comes from **BIMCraft** ([IPedrax/BIMCraft](https://github.com/IPedrax/BIMCraft), pure Rust,
+MIT OR Apache-2.0, agent-driven); Strata checks what it authors, and what Revit, ArchiCAD or Bonsai export, through
+IFC4 in and BCF 3.0 out:
+
+```
+python integrations/bimcraft/install.py --python <python with ifcopenshell+shapely>   # Strata > Strata Check in BIMCraft
+python tools/strata_check.py model.ifc --base last.ifc --certificates                  # any authoring tool
+```
+
+Details, the coverage matrix, the fixed audit counterexamples (CE1, CE3, CE4, CE5) and what still keeps a practitioner in
+Revit: [`docs/V1.md`](docs/V1.md).
+
 ## Why
 
 1. **Whole-room proof-carrying compliance over exact geometry.** Every egress distance can emit a `strata.travel_certificate/1` (integer dual potentials + primal witness paths at `0.5 µm` resolution, plus a branch-and-bound triangle cover over exact cleared free space `F_c = R ⊖ K` proving `max_{p in F_c} d(p)` at BOTH `0 mm` and `305 mm` clearance) verified with zero trust by [`verify/check_certificate.py`](verify/check_certificate.py) (standalone or `--input model.json`) and in-browser JS.
@@ -13,17 +28,19 @@ Strata compiles a building into parallel exact geometric structures cross-checke
 3. **Zero-dependency Rust/WASM at building scale.** Exact `i128` visibility predicates (43–95-bit budgets), sparse thermal elimination, and in-tree `BigInt`/`BigRat` with `serde_json` as the sole crate dependency—native CLI and `wasm32-unknown-unknown` from one codebase.
 4. **Compact IR for agents (with honest caveats).** In the earlier `bimkernel/strata/exp1` benchmark (15 synthetic duplex tasks, small `n`), on the matched 9-task subset Haiku scored **9/9** on Strata's IR vs **4/9** on raw IFC via IfcOpenShell (Fisher two-sided `p ≈ 0.03`), while Opus scored **9/9** on both. However, the preregistered diagnostics ablation found ok/fail-only feedback (Arm C) matched or beat rich diagnostics (Arm A): Haiku **14/15** vs **13/16**, Sonnet **14/15** vs **10/12**. Those numbers are from `exp1` and were not re-measured in L0.6; a larger witness-feedback benchmark remains future work.
 
-## Measured (L0.8)
+## Measured (1.0)
 
 | Check / Benchmark | Result |
 |---|---|
-| Rust test suite | **75 / 75**, zero warnings (`cargo test --locked --release`) |
-| Independent oracle (`verify/oracle.py`) | **13 / 13** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, L0.8 airtight discrete + `F_c` `0`/`305 mm` continuous certificates + `--input` + **16/16** tamper rejections, IFCX conservation) |
+| Rust test suite | **82 / 82** (`cargo test --locked --release`) |
+| Independent oracle (`verify/oracle.py`) | **15 / 15** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, discrete + `F_c` `0`/`305 mm` continuous certificates + `--input` + **16/16** tamper rejections, IFCX conservation, 1.0 sound lower bound + **5/5** tamper rejections, IFC4 → BCF round trip on BIMCraft-authored IFC) |
+| BIMCraft integration (`integrations/bimcraft/test_integration.py`) | the Strata Check PyAddin runs inside `bimcraft-cli mcp`; deleting an interior door blocks `LOST_EXIT` and selects the rooms |
 | Practitioner acceptance (Brooklyn walk-up) | **16 / 16** revisions classified cleanly: 7/7 real code regressions blocked, 9/9 non-blocking edits passed (zero misses, zero false alarms) |
 | Performance (`i128` visibility + sparse thermal + ID maps, byte-identical answers) | `corr_48`: **53.98 s → 0.171 s (316×)**; `rect_r64_s1`: **21.45 s → 0.091 s (235×)**; `rect_r64_s8` (512 rooms): **164.96 s → 0.739 s (223×)**; `tall_r16_s256` (256 storeys, 4,096 rooms): **76.77 s → 4.078 s (18.8×)** |
 | Global homology | tower `[1,0,0,0]`, atrium `[1,0,1,0]`, 3-storey ring `[1,1,0,0]`, Brooklyn walk-up `[1,0,0,0]` |
-| Whole-room continuous egress (`wide_hole`) | **`0 mm`: `[13.313708, 13.314259] m`** (`13.313708 m` analytic); **`305 mm`: `[13.743717, 13.744245] m`** over exact `F_c = R ⊖ K` |
-| Brooklyn walk-up certificates (`74` rooms, all converged `<= 0.735 mm`) | **`0 mm`: `L5_A_Bed [55.755401, 55.756086] m`**; **`305 mm`: `L5_A_Bed [56.703150, 56.703813] m`** (verified standalone & `--input`) |
+| Whole-room continuous egress (`wide_hole`) | **`0 mm`: `[13.313708, 13.313709] m`** (`13.313708 m` analytic); **`305 mm`: `[13.723510, 13.723513] m`** over exact `F_c = R ⊖ K` (16-gon `K`) |
+| 64-column office, `305 mm` (audit CE5) | **14 s, converged `[44.344359, 44.344359] m`** (L0.8: unconverged `[44.34, 82.31] m`) |
+| Brooklyn walk-up certificates (`74` rooms, all converged, 0.2–0.3 s) | **`0 mm`: `L5_A_Bed [55.755401, 55.755406] m`**; **`305 mm`: `L5_A_Bed [56.701442, 56.701448] m`** (verified standalone & `--input`); sound lower bound `53.05 m` / `52.62 m` (non-convex unit: conservative) |
 | Studio | Single offline HTML, 6 presets, 6 view modes + `0`/`305 mm` JS cert verifier + live 6/6 tamper self-test + growable WASM ABI + Load JSON / Export IFCX, rebuilt byte-identically, self-test PASS in Node & headless Edge |
 
 ## L0.8: what changed

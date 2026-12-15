@@ -544,6 +544,26 @@ def main():
     assert rej == 5, rej
     print(f"OK 14: L0.9 sound lower bound (CE1 room A {lo_a:.6f} <= true 4.148494) + 5/5 tamper rejections")
 
+    # 15. v1.0 IFC/BCF bridge on BIMCraft-authored IFC4 (a door deleted between revisions)
+    import zipfile
+    import ifcopenshell
+    ifc_dir = ROOT / "fixtures" / "ifc"
+    with tempfile.TemporaryDirectory() as td:
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "strata_check.py"), str(ifc_dir / "bimcraft_house_door3_deleted.ifc"),
+                            "--base", str(ifc_dir / "bimcraft_house.ifc"), "--certificates", "--load-factor-ft2", "200", "--out-dir", td],
+                           capture_output=True, text=True)
+        assert r.returncode == 1, r.stdout + r.stderr
+        gate = json.loads((Path(td) / "gate.json").read_text(encoding="utf-8"))
+        assert gate["issue_gate_blocked"] and "LOST_EXIT" in gate["blocked_codes"], gate
+        rep = (Path(td) / "report.md").read_text(encoding="utf-8")
+        assert "Certificates: **verified**" in rep, rep
+        gids = {e.GlobalId for e in ifcopenshell.open(str(ifc_dir / "bimcraft_house_door3_deleted.ifc")).by_type("IfcRoot")}
+        with zipfile.ZipFile(Path(td) / "issues.bcf") as z:
+            comps = [ln.split('IfcGuid="')[1].split('"')[0] for n in z.namelist() if n.endswith(".bcfv") for ln in z.read(n).decode().splitlines() if "IfcGuid=" in ln]
+            n_topics = sum(n.endswith("markup.bcf") for n in z.namelist())
+        assert comps and set(comps) <= gids, set(comps) - gids
+    print(f"OK 15: IFC4 -> building/1 -> verified certificates -> gate BLOCKED {gate['blocked_codes']} -> {n_topics} BCF topics, {len(set(comps))} component GUIDs all in the IFC")
+
 
 def virtual_boundaries(raw):
     """Shared open-plan boundaries per storey (L0.5 throat anchors lie anywhere on them)."""
