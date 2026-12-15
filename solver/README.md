@@ -69,3 +69,18 @@ python solver/e2e_loop.py                                                     # 
   specs and graded on hidden tests; `travel_oracle.py` likewise, with two review fixes marked in the code.
 - Leftover space in the walk-up briefs is the brief's, not the solver's: the rooms at their largest cover ~212 of
   232 m2, so the pre-check now warns `PROGRAM_UNDER_LOT`; absorption correctly refuses to push rooms past their caps.
+
+### S8: multi-storey briefs
+
+- Rooms carry a `storey` id (the brief lists `storeys` with `z_mm`); one grid per storey, solved together. A `stack` key
+  holds the same rectangle on every storey (stairs, shafts; locked by default), and consecutive stacked exit
+  enclosures become `stairs` in building/1, with the brief's `stair_clear_width_mm` as the flight width (without it
+  the kernel correctly leaves upper-storey capacity undecided, and the loop's stop names `CLEAR_WIDTH_UNKNOWN`).
+- An infeasible multi-storey solve first re-solves each storey alone; when one storey is infeasible by itself the
+  conflict is localised there (trace: `conflict_storey`), which keeps the MUS within budget on 60-room models. Only a
+  conflict that needs the stacks falls back to the whole building.
+- Pre-check is per storey: `TOO_FEW_EXITS` and `PROGRAM_UNDER_LOT` name the storey; exit enclosures count as exits.
+- `briefs/walkup4.json` (4-storey walk-up, ground-floor retail + passageway, two units per upper floor, two stacked
+  stairs): PASS certified in 1 iteration / 276 s; independent travel oracle 0.0 mm over 29 rooms; both stairs
+  discharge direct. Rooms are rectangles, so an L-shaped room is two rectangles with an open link (the L1 retail).
+- Needs `ortools` (the system Python lacks it; any venv with `ortools` 9.x runs the solver).

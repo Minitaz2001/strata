@@ -34,7 +34,7 @@ sys.path.insert(0, str(HERE.parent / "verify"))
 import rooms_first as rf  # noqa: E402
 from graph_precheck import precheck  # noqa: E402
 
-DEFAULT_PRIORITY = {"zone": 1, "area": 3, "min_side": 4, "light": 6, "link": 9, "exit": 10, "pin": 10, "fill": 10, "cut": 10}
+DEFAULT_PRIORITY = {"zone": 1, "area": 3, "min_side": 4, "light": 6, "link": 9, "exit": 10, "pin": 10, "fill": 10, "cut": 10, "stack": 10}
 LOCKED = 9
 
 
@@ -168,7 +168,9 @@ def kernel_feedback(brief: dict, out: dict, history: dict) -> tuple[list[dict], 
     for s in ibc.get("storeys", []):
         for p, v in s.get("predicates", {}).items():
             if v in ("fail", "undecided") and p != "travel":
-                stops.append(f"{s['storey']} {p} {v}: not a geometric distance the loop can cut; revise the brief (topology, exits, widths, load)")
+                why = [w for w in ibc.get("warnings", []) if f"storey {s['storey']} " in w and (p == "capacity" and "CLEAR_WIDTH_UNKNOWN" in w)]
+                stops.append(f"{s['storey']} {p} {v}: not a geometric distance the loop can cut; revise the brief (topology, exits, widths, load)"
+                             + (f" [{why[0].split(' (')[0]}]" if why else ""))
     return ops, stops
 
 
@@ -178,7 +180,17 @@ def oracle_check(doc: dict, out: dict) -> dict:
     from travel_oracle import anchored_travel
 
     V = doc["vertices"]
-    st = doc["storeys"][0]
+    worst, rows = 0.0, {}
+    for st in doc["storeys"]:
+        sub = _oracle_storey(V, st, out)
+        rows.update(sub)
+        worst = max([worst] + list(sub.values()))
+    return {"max_diff_mm": round(worst, 3), "rooms": rows}
+
+
+def _oracle_storey(V: dict, st: dict, out: dict) -> dict:
+    from travel_oracle import anchored_travel
+
     loops = {r["id"]: [tuple(V[v]) for v in r["loop"]] for r in st["rooms"]}
     rect = {k: (min(x for x, _ in v), min(y for _, y in v), max(x for x, _ in v), max(y for _, y in v)) for k, v in loops.items()}
     links = [(d["rooms"][0], d["rooms"][1], tuple(V[d["a"]]), tuple(V[d["b"]]), False) for d in st["doors"]]
@@ -192,19 +204,17 @@ def oracle_check(doc: dict, out: dict) -> dict:
             links.append((a, b, (max(A[0], B[0]), y), (min(A[2], B[2]), y), True))
     enc = {r["id"] for r in st["rooms"] if r.get("exit_enclosure") or r.get("exit_passageway")}
     ten = {r["id"]: r.get("tenancy") for r in st["rooms"]}
-    worst, rows = 0.0, {}
+    rows = {}
     for rr in (out.get("ibc") or {}).get("rooms", []):
-        if rr.get("exit_access_travel_m") is None:
+        if rr.get("exit_access_travel_m") is None or rr["room"] not in loops:
             continue
         # the kernel's tenancy rule (IBC 1016.2): only the room's own tenancy and untagged rooms are walkable
         t0 = ten.get(rr["room"])
         okr = lambda r: r == "OUT" or r in enc or ten.get(r) in (None, t0)
         mine = [lk for lk in links if okr(lk[0]) and okr(lk[1])]
         t = anchored_travel(mine, enc, rr["room"], loops[rr["room"]])
-        diff = abs(t - rr["exit_access_travel_m"] * 1000)
-        rows[rr["room"]] = round(diff, 3)
-        worst = max(worst, diff)
-    return {"max_diff_mm": round(worst, 3), "rooms": rows}
+        rows[rr["room"]] = round(abs(t - rr["exit_access_travel_m"] * 1000), 3)
+    return rows
 
 
 def digest(brief: dict) -> str:
@@ -230,6 +240,7 @@ def loop(brief: dict, out_dir: Path, iters: int, seconds: float, reviser) -> dic
         rec.update(status=res["status"], solve_s=res["solve_s"])
         if "conflict" in res:
             rec["conflict"] = [c["text"] for c in res["conflict"]]
+            rec["conflict_storey"] = res.get("conflict_storey")
             rec["conflict_minimal"] = res.get("conflict_minimal")
             rec["conflict_s"] = res.get("conflict_s")
             rec["conflict_unproved"] = res.get("conflict_unproved")
@@ -299,6 +310,8 @@ def render(trace: dict) -> str:
         if r.get("conflict"):
             L.append(f"- conflict ({'proved minimal' if r.get('conflict_minimal') else 'NOT proved minimal'}, {r.get('conflict_s')} s):")
         unp = set(r.get("conflict_unproved") or [])
+        if r.get("conflict_storey"):
+            L.append(f"  - the conflict is on {r['conflict_storey']} alone (that storey is infeasible by itself)")
         for c in r.get("conflict", []):
             L.append(f"  - {c}{' (not proved necessary)' if c in unp else ''}")
         if r.get("kernel"):

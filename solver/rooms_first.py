@@ -54,6 +54,12 @@ class Model:
         self.meta: list[dict] = []  # per requirement: {"kind": pin|zone|area|min_side|light|fill|link|exit|cut, "room"/"link"/"cut"}
         self.R: dict[str, dict] = {}
         self.walls: dict = {}  # (a, b) -> [(side bool, "v"|"h", line, lo, hi)]
+        # S8: storeys. A multi-storey brief lists `storeys` [{id, z_mm, height_mm}] and gives each room a `storey` id;
+        # rooms, links and exits stay flat (ids are unique across the building), so everything keyed by room id works
+        # unchanged. One grid per storey; rooms sharing a `stack` key are held to the same rectangle on every storey.
+        self.storeys = self.b.get("storeys") or [self.b.get("storey", {"id": "L1", "z_mm": 0, "height_mm": 3000})]
+        sids = [st["id"] for st in self.storeys]
+        self.storey_of = {r["id"]: sids.index(r.get("storey", sids[0])) for r in self.b["rooms"]}
         self.build()
 
     def u(self, mm: float, up=True) -> int:
@@ -73,17 +79,19 @@ class Model:
         # allowed); each room claims a block of cells, and "the rooms fill the lot" is "every cell has exactly one room"
         g = self.b.get("grid", {})
         K, Mr = g.get("cols", 8), g.get("rows", 16)
-        X = [m.NewIntVar(0, W, f"X{i}") for i in range(K + 1)]
-        Y = [m.NewIntVar(0, H, f"Y{j}") for j in range(Mr + 1)]
-        m.Add(X[0] == 0)
-        m.Add(X[K] == W)
-        m.Add(Y[0] == 0)
-        m.Add(Y[Mr] == H)
-        for i in range(K):
-            m.Add(X[i] <= X[i + 1])
-        for j in range(Mr):
-            m.Add(Y[j] <= Y[j + 1])
-        cover: dict[tuple[int, int], list] = {(i, j): [] for i in range(K) for j in range(Mr)}
+        grids = []
+        for k in range(len(self.storeys)):
+            X = [m.NewIntVar(0, W, f"X{k}_{i}") for i in range(K + 1)]
+            Y = [m.NewIntVar(0, H, f"Y{k}_{j}") for j in range(Mr + 1)]
+            m.Add(X[0] == 0)
+            m.Add(X[K] == W)
+            m.Add(Y[0] == 0)
+            m.Add(Y[Mr] == H)
+            for i in range(K):
+                m.Add(X[i] <= X[i + 1])
+            for j in range(Mr):
+                m.Add(Y[j] <= Y[j + 1])
+            grids.append((X, Y, {(i, j): [] for i in range(K) for j in range(Mr)}, []))
 
         def span(lo, hi, n, tag):
             bs = []
@@ -101,6 +109,7 @@ class Model:
         for r in self.b["rooms"]:
             rid = r["id"]
             pres = None
+            X, Y, cover, areas = grids[self.storey_of[rid]]
             v = {k: m.NewIntVar(0, W if k[0] == "x" else H, f"{k}_{rid}") for k in ("x0", "x1", "y0", "y1")}
             cl, cr = m.NewIntVar(0, K, f"cl_{rid}"), m.NewIntVar(0, K, f"cr_{rid}")
             rl, rr = m.NewIntVar(0, Mr, f"rl_{rid}"), m.NewIntVar(0, Mr, f"rr_{rid}")
@@ -162,10 +171,22 @@ class Model:
             if r.get("light"):
                 L = self.lit(f"{rid} daylight from {'/'.join(r['light'])}", kind="light", room=rid)
                 self.edge_contact(rid, r["light"], self.u(LIGHT_MIN_MM), L)
-        Lt = self.lit("the rooms fill the lot", kind="fill")
-        for cell in cover.values():
-            m.Add(sum(cell) == 1).OnlyEnforceIf(Lt)
-        m.Add(sum(areas) == W * H).OnlyEnforceIf(Lt)  # implied; helps propagation
+        for k, (X, Y, cover, areas) in enumerate(grids):
+            on = f" on {self.storeys[k]['id']}" if len(grids) > 1 else ""
+            Lt = self.lit(f"the rooms fill the lot{on}", kind="fill")
+            for cell in cover.values():
+                m.Add(sum(cell) == 1).OnlyEnforceIf(Lt)
+            m.Add(sum(areas) == W * H).OnlyEnforceIf(Lt)  # implied; helps propagation
+        # stacks: the same rectangle on every storey (stairs, shafts); locked by default
+        stacks: dict = {}
+        for r in self.b["rooms"]:
+            if r.get("stack"):
+                stacks.setdefault(r["stack"], []).append(r["id"])
+        for key, ids in stacks.items():
+            for a_, b_ in zip(ids, ids[1:]):
+                L = self.lit(f"{a_} stacked over {b_} ({key})", kind="stack", room=b_)
+                for kk in ("x0", "x1", "y0", "y1"):
+                    m.Add(self.R[a_]["v"][kk] == self.R[b_]["v"][kk]).OnlyEnforceIf(L)
         for lk in self.b.get("links", []):
             need = (lk.get("door_mm") or lk.get("open_mm") or 900) + (2 * JAMB_MM if lk.get("door_mm") else 0)
             kind = f"a {lk['door_mm']} mm door" if lk.get("door_mm") else f"a {lk.get('open_mm', 900)} mm opening"
@@ -537,11 +558,11 @@ def to_building(brief: dict, M: Model, s: cp_model.CpSolver, absorb: bool = Fals
             elif sp.get("area_ceiling_m2") or sp.get("area_m2"):
                 caps[k] = (sp.get("area_ceiling_m2") or sp["area_m2"][1]) * 1e6
         rect, M.absorbed = absorb_fillers(rect, fill, caps)
-    pts: set[tuple[int, int]] = set()
-    for r in rect.values():
-        pts |= {(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])}
-    doors, virtual = [], []
-    # shared segment of two rectangles (the line, interval) -> door / opening in its middle
+    spec = {r["id"]: r for r in brief["rooms"]}
+    storey_of = M.storey_of
+    verts: dict = {}
+    vid = lambda p: f"v{p[0]}_{p[1]}".replace("-", "m")
+
     def shared(a, b):
         A, B = rect[a], rect[b]
         for (x, lo, hi) in ((A[2], max(A[1], B[1]), min(A[3], B[3])) if A[2] == B[0] else (None, 0, 0),
@@ -553,95 +574,136 @@ def to_building(brief: dict, M: Model, s: cp_model.CpSolver, absorb: bool = Fals
             if y is not None and hi > lo:
                 return ("h", y, lo, hi)
         return None
-    for k, lk in enumerate(brief.get("links", [])):
-        if lk["a"] not in rect or lk["b"] not in rect:
-            continue
-        sh = shared(lk["a"], lk["b"])
-        if sh is None:
-            continue
-        if lk.get("door_mm"):
-            o, c, lo, hi = sh
-            mid = (lo + hi) // 2
-            w = lk["door_mm"]
-            p, r_ = (mid - w // 2, mid - w // 2 + w)
-            a, b = ((c, p), (c, r_)) if o == "v" else ((p, c), (r_, c))
+
+    storeys_out = []
+    for k, stmeta in enumerate(M.storeys):
+        mine = {rid: r for rid, r in rect.items() if storey_of[rid] == k}
+        pts: set[tuple[int, int]] = set()
+        for r in mine.values():
+            pts |= {(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])}
+        doors, virtual = [], []
+        for lk in brief.get("links", []):
+            if lk["a"] not in mine or lk["b"] not in mine:
+                continue
+            sh = shared(lk["a"], lk["b"])
+            if sh is None:
+                continue
+            if lk.get("door_mm"):
+                o, c, lo, hi = sh
+                mid = (lo + hi) // 2
+                w = lk["door_mm"]
+                p_, r_ = (mid - w // 2, mid - w // 2 + w)
+                a, b = ((c, p_), (c, r_)) if o == "v" else ((p_, c), (r_, c))
+                pts |= {a, b}
+                doors.append({"id": lk.get("id", f"D_{lk['a']}_{lk['b']}"), "a": a, "b": b, "height": 2100,
+                              "rooms": [lk["a"], lk["b"]], "clear_width_mm": w - 50})
+            else:
+                virtual.append([lk["a"], lk["b"]])
+        for ex in brief.get("exits", []):
+            if ex["room"] not in mine:
+                continue
+            r = mine[ex["room"]]
+            w = ex["door_mm"]
+            if ex["edge"] in ("front", "rear"):
+                y = r[1] if ex["edge"] == "front" else r[3]
+                mid = (r[0] + r[2]) // 2
+                a, b = (mid - w // 2, y), (mid - w // 2 + w, y)
+            else:
+                x = r[0] if ex["edge"] == "west" else r[2]
+                mid = (r[1] + r[3]) // 2
+                a, b = (x, mid - w // 2), (x, mid - w // 2 + w)
             pts |= {a, b}
-            d = {"id": lk.get("id", f"D_{lk['a']}_{lk['b']}"), "a": a, "b": b, "height": 2100, "rooms": [lk["a"], lk["b"]],
-                 "clear_width_mm": w - 50}
-            doors.append(d)
-        else:
-            virtual.append([lk["a"], lk["b"]])
-    for ex in brief.get("exits", []):
-        r = rect[ex["room"]]
-        w = ex["door_mm"]
-        if ex["edge"] in ("front", "rear"):
-            y = r[1] if ex["edge"] == "front" else r[3]
-            mid = (r[0] + r[2]) // 2
-            a, b = (mid - w // 2, y), (mid - w // 2 + w, y)
-        else:
-            x = r[0] if ex["edge"] == "west" else r[2]
-            mid = (r[1] + r[3]) // 2
-            a, b = (x, mid - w // 2), (x, mid - w // 2 + w)
-        pts |= {a, b}
-        doors.append({"id": f"X_{ex['room']}", "a": a, "b": b, "height": 2100, "rooms": [ex["room"], "OUT"],
-                      "exit": {"kind": "public_way"}, "clear_width_mm": w - 50})
-    vid = lambda p: f"v{p[0]}_{p[1]}".replace("-", "m")
-    verts = {vid(p): list(p) for p in pts}
-    for d in doors:
-        d["a"], d["b"] = vid(tuple(d["a"])), vid(tuple(d["b"]))
-    rooms = []
-    spec = {r["id"]: r for r in brief["rooms"]}
-    for rid, r in rect.items():
-        x0, y0, x1, y1 = r
-        bound = [p for p in pts if (x0 <= p[0] <= x1 and y0 <= p[1] <= y1) and (p[0] in (x0, x1) or p[1] in (y0, y1))]
-        # CCW from (x0, y0): bottom edge by x, right edge by y, top edge by -x, left edge by -y
-        def key(p):
-            x, y = p
-            if y == y0 and x < x1:
-                return (0, x)
-            if x == x1 and y < y1:
-                return (1, y)
-            if y == y1 and x > x0:
-                return (2, -x)
-            return (3, -y)
-        loop = [vid(p) for p in sorted(bound, key=key)]
-        room = {"id": rid, "loop": loop}
-        sp = spec[rid]
-        if sp.get("name"):
-            room["name"] = sp["name"]
-        for t in TAGS:
-            if t in sp:
-                room[t] = sp[t]
-        if sp.get("filler"):
-            room.setdefault("occupiable", False)
-        rooms.append(room)
-    st = dict(brief.get("storey", {"id": "L1", "z_mm": 0, "height_mm": 3000}))
-    st.update(rooms=rooms, doors=doors)
-    if virtual:
-        st["virtual"] = virtual
-    doc = {"schema": "building/1", "vertices": verts, "storeys": [st], "certificates": True}
+            doors.append({"id": f"X_{ex['room']}", "a": a, "b": b, "height": 2100, "rooms": [ex["room"], "OUT"],
+                          "exit": {"kind": "public_way"}, "clear_width_mm": w - 50})
+        for p_ in pts:
+            verts[vid(p_)] = list(p_)
+        for d in doors:
+            d["a"], d["b"] = vid(tuple(d["a"])), vid(tuple(d["b"]))
+        rooms = []
+        for rid, r in mine.items():
+            x0, y0, x1, y1 = r
+            bound = [p_ for p_ in pts if (x0 <= p_[0] <= x1 and y0 <= p_[1] <= y1) and (p_[0] in (x0, x1) or p_[1] in (y0, y1))]
+
+            def key(pt, x0=x0, y0=y0, x1=x1, y1=y1):
+                x, y = pt
+                if y == y0 and x < x1:
+                    return (0, x)
+                if x == x1 and y < y1:
+                    return (1, y)
+                if y == y1 and x > x0:
+                    return (2, -x)
+                return (3, -y)
+            room = {"id": rid, "loop": [vid(p_) for p_ in sorted(bound, key=key)]}
+            sp = spec[rid]
+            if sp.get("name"):
+                room["name"] = sp["name"]
+            for t in TAGS:
+                if t in sp:
+                    room[t] = sp[t]
+            if sp.get("filler"):
+                room.setdefault("occupiable", False)
+            rooms.append(room)
+        st = {kk: stmeta[kk] for kk in ("id", "z_mm", "height_mm") if kk in stmeta}
+        st.update(rooms=rooms, doors=doors)
+        if virtual:
+            st["virtual"] = virtual
+        storeys_out.append(st)
+    # stairs: stacked exit enclosures on consecutive storeys (entries at the rectangle centres; the kernel's default
+    # flight length applies)
+    stairs = []
+    by_stack: dict = {}
+    byid = {r["id"]: r for r in brief["rooms"]}
+    for r in brief["rooms"]:
+        if r.get("stack") and r.get("exit_enclosure") and r["id"] in rect:
+            by_stack.setdefault(r["stack"], []).append(r["id"])
+    for key, ids in by_stack.items():
+        ids = sorted(ids, key=lambda x: M.storeys[storey_of[x]]["z_mm"])
+        for a, b in zip(ids, ids[1:]):
+            if storey_of[b] == storey_of[a] + 1:
+                ra, rb = rect[a], rect[b]
+                stair = {"id": f"ST_{a}_{b}", "rooms": [a, b],
+                         "entries": [[(ra[0] + ra[2]) // 2, (ra[1] + ra[3]) // 2], [(rb[0] + rb[2]) // 2, (rb[1] + rb[3]) // 2]]}
+                # the flight's clear width is the brief's (1005.3.1 capacity); without it the kernel leaves capacity
+                # undecided above the first storey, which is right: the plan cannot know it
+                ws = [byid[x]["stair_clear_width_mm"] for x in (a, b) if byid[x].get("stair_clear_width_mm")]
+                if len(ws) == 2:
+                    stair["clear_width_mm"] = min(ws)
+                stairs.append(stair)
+    doc = {"schema": "building/1", "vertices": verts, "storeys": storeys_out, "certificates": True}
+    if stairs:
+        doc["stairs"] = stairs
     if brief.get("code"):
         doc["code"] = brief["code"]
     return doc, rect
 
 
 def svg(rect: dict, doc: dict, lot, path: Path, title: str):
+    """Plans of every storey side by side (front at the bottom)."""
     x0, y0, x1, y1 = lot
     sc = 0.025
     W, H = (x1 - x0) * sc, (y1 - y0) * sc
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W + 40:.0f}" height="{H + 60:.0f}" font-family="sans-serif" font-size="9">',
-           f'<text x="20" y="16" font-size="11">{title}</text><g transform="translate(20,{H + 40:.1f}) scale(1,-1)">']
-    for rid, r in rect.items():
-        fill = "#e8e4da" if doc and any(rm["id"] == rid and rm.get("exit_enclosure") for rm in doc["storeys"][0]["rooms"]) else "#fafaf7"
-        out.append(f'<rect x="{(r[0] - x0) * sc:.1f}" y="{(r[1] - y0) * sc:.1f}" width="{(r[2] - r[0]) * sc:.1f}" height="{(r[3] - r[1]) * sc:.1f}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
-    for d in doc["storeys"][0]["doors"]:
-        a, b = doc["vertices"][d["a"]], doc["vertices"][d["b"]]
-        out.append(f'<line x1="{(a[0] - x0) * sc:.1f}" y1="{(a[1] - y0) * sc:.1f}" x2="{(b[0] - x0) * sc:.1f}" y2="{(b[1] - y0) * sc:.1f}" stroke="{"#c0392b" if "OUT" in d["rooms"] else "#2e86c1"}" stroke-width="3.5"/>')
-    out.append("</g>")
-    for rid, r in rect.items():
-        cx, cy = ((r[0] + r[2]) / 2 - x0) * sc + 20, H + 40 - ((r[1] + r[3]) / 2 - y0) * sc
-        area = (r[2] - r[0]) * (r[3] - r[1]) / 1e6
-        out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle">{rid}</text><text x="{cx:.1f}" y="{cy + 10:.1f}" text-anchor="middle" fill="#666">{area:.1f} m²</text>')
+    sts = doc["storeys"]
+    gap = 30
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{len(sts) * (W + gap) + 20:.0f}" height="{H + 70:.0f}" font-family="sans-serif" font-size="9">',
+           f'<text x="20" y="16" font-size="11">{title}</text>']
+    V = doc["vertices"]
+    for k, st in enumerate(sts):
+        ox = 20 + k * (W + gap)
+        out.append(f'<text x="{ox:.1f}" y="{H + 62:.1f}" font-size="10">{st["id"]}</text>')
+        out.append(f'<g transform="translate({ox:.1f},{H + 40:.1f}) scale(1,-1)">')
+        for rm in st["rooms"]:
+            r = rect[rm["id"]]
+            fill = "#e8e4da" if rm.get("exit_enclosure") or rm.get("exit_passageway") else "#fafaf7"
+            out.append(f'<rect x="{(r[0] - x0) * sc:.1f}" y="{(r[1] - y0) * sc:.1f}" width="{(r[2] - r[0]) * sc:.1f}" height="{(r[3] - r[1]) * sc:.1f}" fill="{fill}" stroke="#222" stroke-width="1.2"/>')
+        for d in st["doors"]:
+            a, b = V[d["a"]], V[d["b"]]
+            out.append(f'<line x1="{(a[0] - x0) * sc:.1f}" y1="{(a[1] - y0) * sc:.1f}" x2="{(b[0] - x0) * sc:.1f}" y2="{(b[1] - y0) * sc:.1f}" stroke="{"#c0392b" if "OUT" in d["rooms"] else "#2e86c1"}" stroke-width="3.5"/>')
+        out.append("</g>")
+        for rm in st["rooms"]:
+            r = rect[rm["id"]]
+            cx, cy = ((r[0] + r[2]) / 2 - x0) * sc + ox, H + 40 - ((r[1] + r[3]) / 2 - y0) * sc
+            area = (r[2] - r[0]) * (r[3] - r[1]) / 1e6
+            out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle">{rm["id"]}</text><text x="{cx:.1f}" y="{cy + 10:.1f}" text-anchor="middle" fill="#666">{area:.1f} m²</text>')
     out.append("</svg>")
     path.write_text("\n".join(out), encoding="utf-8")
 
@@ -650,6 +712,22 @@ def run_kernel(doc: dict, path: Path) -> dict:
     path.write_text(json.dumps(doc, indent=1), encoding="utf-8")
     r = subprocess.run([str(EXE), str(path)], capture_output=True, text=True)
     return json.loads(r.stdout)
+
+
+def storey_brief(brief: dict, sid: str) -> dict:
+    """The part of a multi-storey brief on one storey (stacks dropped: a stack partner is not on this storey)."""
+    import copy
+
+    b = copy.deepcopy(brief)
+    keep = {r["id"] for r in b["rooms"] if r.get("storey") == sid}
+    b["rooms"] = [r for r in b["rooms"] if r["id"] in keep]
+    for r in b["rooms"]:
+        r.pop("stack", None)
+    b["links"] = [lk for lk in b.get("links", []) if lk["a"] in keep and lk["b"] in keep]
+    b["exits"] = [e for e in b.get("exits", []) if e["room"] in keep]
+    b["cuts"] = [c for c in b.get("cuts", []) if c["room"] in keep]
+    b["storeys"] = [st for st in b["storeys"] if st["id"] == sid]
+    return b
 
 
 def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, certificates: bool = False, rank=None,
@@ -665,7 +743,20 @@ def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, c
     if st == cp_model.INFEASIBLE:
         t2 = time.time()
         info: dict = {}
-        res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(brief, seconds, with_meta=True, info=info,
+        # S8: decompose before minimising. A storey that is infeasible on its own carries a conflict that lives on that
+        # storey; extract it there (a fraction of the model). Only when every storey solves alone is the conflict
+        # across storeys (stacks), and the whole building is minimised.
+        target = brief
+        if len(M.storeys) > 1:
+            for stm in M.storeys:
+                sub = storey_brief(brief, stm["id"])
+                Ms = Model(sub)
+                ss, sst = Ms.solve(min(seconds, 30))
+                if sst == cp_model.INFEASIBLE:
+                    target = sub
+                    res["conflict_storey"] = stm["id"]
+                    break
+        res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(target, seconds, with_meta=True, info=info,
                                                                                        rank=rank, budget_s=mus_budget_s)]
         res["conflict_s"] = round(time.time() - t2, 2)
         res["conflict_minimal"] = info["minimal"]

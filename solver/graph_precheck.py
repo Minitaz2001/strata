@@ -21,18 +21,21 @@ def precheck(brief: dict, required_exits: int = 2) -> list[dict]:
         if lk["a"] in rooms and lk["b"] in rooms:
             adj[lk["a"]].add(lk["b"])
             adj[lk["b"]].add(lk["a"])
-    exit_rooms = {ex["room"] for ex in brief.get("exits", [])}
-    exits = sorted(exit_rooms)
     enc = {k for k, r in rooms.items() if r.get("exit_enclosure") or r.get("exit_passageway")}
+    # exit access ends at an exit enclosure's door (S8: upper storeys leave by the stairs)
+    exit_rooms = {ex["room"] for ex in brief.get("exits", [])} | enc
+    exits = sorted(exit_rooms)
     problems: list[dict] = []
     # the program against the lot: if every room at its largest still leaves space, that space must end up as leftover
     # (filler) however the plan is drawn; say so before solving instead of drawing junk rooms (S7)
+    lot = None
     if brief.get("lot"):
         x0, y0, x1, y1 = brief["lot"]
         lot = (x1 - x0) * (y1 - y0) / 1e6
+    for sid in sorted({r.get("storey") for r in brief["rooms"]}, key=str) if lot else []:
         top = 0.0
         for r in brief["rooms"]:
-            if r.get("filler"):
+            if r.get("filler") or r.get("storey") != sid:
                 continue
             if r.get("fixed"):
                 fx0, fy0, fx1, fy1 = r["fixed"]
@@ -42,11 +45,16 @@ def precheck(brief: dict, required_exits: int = 2) -> list[dict]:
             else:
                 top = float("inf")
         if top < lot - 0.5:
+            on = f"on {sid}: " if sid else ""
             problems.append({"code": "PROGRAM_UNDER_LOT", "severity": "warning", "rooms": [],
-                             "message": f"the rooms at their largest cover {top:.1f} of {lot:.1f} m2: at least {lot - top:.1f} m2 will be leftover (raise some area_m2 maxima or add rooms)"})
-    if len(exits) < required_exits:
-        problems.append({"code": "TOO_FEW_EXITS", "rooms": exits,
-                         "message": f"the floor has {len(exits)} exit(s) and needs {required_exits} (1006.3.3) unless it qualifies as a single-exit story (1006.3.4)"})
+                             "message": f"{on}the rooms at their largest cover {top:.1f} of {lot:.1f} m2: at least {lot - top:.1f} m2 will be leftover (raise some area_m2 maxima or add rooms)"})
+    by_storey: dict = {}
+    for e in exits:
+        by_storey.setdefault(rooms[e].get("storey"), []).append(e)
+    for sid, ex in (by_storey.items() if by_storey else [(None, [])]):
+        if len(ex) < required_exits:
+            problems.append({"code": "TOO_FEW_EXITS", "severity": "warning", "rooms": ex,
+                             "message": f"storey {sid or ''} has {len(ex)} exit(s) and needs {required_exits} (1006.3.3) unless it qualifies as a single-exit story (1006.3.4)"})
 
     def reach(src: str, allowed) -> set[str]:
         seen, q = {src}, deque([src])
