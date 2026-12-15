@@ -61,10 +61,12 @@ pub mod building;
 pub mod egress;
 pub mod homology;
 pub mod ibc;
+pub mod ifcx;
 pub mod lineage;
 pub mod num;
 mod prism;
 pub mod scene;
+pub mod separation;
 pub mod slab;
 pub mod thermal;
 

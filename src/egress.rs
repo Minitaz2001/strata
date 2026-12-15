@@ -12,7 +12,7 @@
 //!   f64 sums of square roots with an explicit rounding bound `eps_bound_m` and `clearance_mm: 0`.
 
 use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, proper_cross128, Pt};
-use crate::slab::{point_in_ring_int, validate_room_region, PtLoc, RoomRegion};
+use crate::slab::{point_in_ring_int, signed_area2, triangulate_simple_ccw, validate_room_region, PtLoc, RoomRegion};
 use serde_json::{json, Value as V};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap as Map, BTreeSet as Set, BinaryHeap};
@@ -211,13 +211,15 @@ fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]
         let la = a.0.abs() + a.1.abs();
         let lb = b.0.abs() + b.1.abs();
         let cr = xcross(a, b);
-        let bis = if cr > 0 {
+        let bis_raw = if cr > 0 {
             (a.0 * lb + b.0 * la, a.1 * lb + b.1 * la)
         } else if cr < 0 {
             (-(a.0 * lb + b.0 * la), -(a.1 * lb + b.1 * la))
         } else {
             (-a.1, a.0)
         };
+        let bg = gcd128(bis_raw.0, bis_raw.1).max(1);
+        let bis = (bis_raw.0 / bg, bis_raw.1 / bg);
         sector_free[i] = local_status_half(v2, bis, outer, co) == PtLoc::In
             && holes.iter().zip(&hc).all(|(h, &c)| local_status_half(v2, bis, h, c) == PtLoc::Out);
     }
@@ -1955,9 +1957,35 @@ pub fn build_travel_certificate(
         }
     }
 
-    // Extract primal witnesses and upper bounds before zeroing unreachable potentials
+    // Extract primal upper bounds and next hops for all reachable nodes before zeroing potentials
+    let mut node_hi: Vec<Option<u128>> = vec![None; n_total];
+    let mut node_next: Vec<Option<usize>> = vec![None; n_total];
+    node_hi[exit] = Some(0);
+    for u in 0..n_total {
+        if u == exit || pot[u] == u128::MAX {
+            continue;
+        }
+        node_next[u] = pred[u].map(|(nxt, _)| nxt);
+        let mut chain = Vec::new();
+        let mut cur = u;
+        while node_hi[cur].is_none() {
+            let (nxt, wh) = pred[cur].ok_or("CERT_BROKEN_WITNESS")?;
+            chain.push((cur, nxt, wh));
+            cur = nxt;
+            if chain.len() > n_total {
+                return Err("CERT_CYCLE".into());
+            }
+        }
+        let mut acc = node_hi[cur].unwrap();
+        for &(c, _, wh) in chain.iter().rev() {
+            acc = acc.checked_add(wh).ok_or("CERT_OVERFLOW")?;
+            node_hi[c] = Some(acc);
+        }
+    }
+
     let mut claims_json: Vec<V> = Vec::new();
     let mut unreachable_rooms: Vec<String> = Vec::new();
+    let mut reachable_rooms: Vec<usize> = Vec::new();
     for (ri, r) in rooms.iter().enumerate() {
         let Some(travel_m) = run.json["rooms"][ri]["travel_m"].as_f64() else {
             // Omit dummy traversal-only rooms (empty explicit source list)
@@ -1974,6 +2002,7 @@ pub fn build_travel_certificate(
             unreachable_rooms.push(r.id.clone());
             continue;
         }
+        reachable_rooms.push(ri);
         let mut witness = vec![start];
         let mut hi: u128 = 0;
         let mut cur = start;
@@ -2002,12 +2031,31 @@ pub fn build_travel_certificate(
         }));
     }
 
+    // L0.7: whole-room continuous travel claims for clearance_mm == 0
+    let (continuous_scope, continuous_claims) = if clearance_mm == 0 {
+        let mut cclaims = Vec::with_capacity(reachable_rooms.len());
+        for &ri in &reachable_rooms {
+            cclaims.push(build_continuous_claim(ri, &rooms[ri], g, &node_meta, &pot, &node_hi)?);
+        }
+        ("whole_room_exact_dyadic", cclaims)
+    } else {
+        ("clearance_0_only", Vec::new())
+    };
+
     // Disconnected components have no edge to any reachable node, so potential 0 satisfies
     // |p[u] - p[v]| <= wl globally without affecting any claimed node.
     let mut potentials_json: Vec<u64> = Vec::with_capacity(n_total);
     for p in pot {
         potentials_json.push(as_u64(if p == u128::MAX { 0 } else { p })?);
     }
+    let node_hi_json: Vec<V> = node_hi
+        .iter()
+        .map(|o| match o {
+            Some(v) => Ok(json!(as_u64(*v)?)),
+            None => Ok(V::Null),
+        })
+        .collect::<Res<Vec<_>>>()?;
+    let node_next_json: Vec<V> = node_next.iter().map(|o| json!(o)).collect();
     let nodes_json: Vec<V> = node_meta
         .iter()
         .enumerate()
@@ -2026,7 +2074,301 @@ pub fn build_travel_certificate(
         "nodes": nodes_json,
         "edges": edges_json,
         "potentials": potentials_json,
+        "node_hi": node_hi_json,
+        "node_next": node_next_json,
         "claims": claims_json,
+        "continuous_scope": continuous_scope,
+        "continuous_claims": continuous_claims,
         "unreachable_rooms": unreachable_rooms,
+    }))
+}
+
+/// Exact integer bracket (wl, wh) at scale K = 2_000_000 for points in `sub_scale` units
+/// (where 1 sub_unit = 1 / (2000 * sub_scale) metres).
+#[inline]
+fn seg_bracket_sub(a: Pt, b: Pt, sub_scale: u128) -> (u128, u128) {
+    let dx = (a[0] as i128 - b[0] as i128).unsigned_abs();
+    let dy = (a[1] as i128 - b[1] as i128).unsigned_abs();
+    let d2 = dx * dx + dy * dy;
+    let m = d2 * 1_000_000u128;
+    let r = isqrt_u128(m);
+    let q = r / sub_scale;
+    let qs = q * sub_scale;
+    let wh = if qs * qs == m { q } else { q + 1 };
+    (q, wh)
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct TriState {
+    u: u128,
+    uid: usize,
+    tri: [Pt; 3],
+}
+impl Ord for TriState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.u.cmp(&other.u).then_with(|| other.uid.cmp(&self.uid))
+    }
+}
+impl PartialOrd for TriState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Exact branch-and-bound dyadic triangle bisection over the entire free space F_0 of room `ri`
+/// (ported from audited S4K1/S4K2). Stops at `hi - lo <= 1500` units (0.75 mm) or `2048` leaves.
+fn build_continuous_claim(
+    ri: usize,
+    room: &EgressRoomInput,
+    g: &EgressGraph,
+    node_meta: &[Option<(usize, Pt)>],
+    pot: &[u128],
+    node_hi: &[Option<u128>],
+) -> Res<V> {
+    const TOL_UNITS: u128 = 1500;
+    const MAX_LEAVES: usize = 2048;
+
+    let reg2 = RoomRegion {
+        id: room.id.clone(),
+        outer: room.region.outer.iter().map(|&p| [2 * p[0], 2 * p[1]]).collect(),
+        holes: room.region.holes.iter().map(|h| h.iter().map(|&p| [2 * p[0], 2 * p[1]]).collect()).collect(),
+    };
+    let (outer_2x, holes_2x) = validate_room_region(&reg2)?;
+    let mut area2_2x = signed_area2(&outer_2x);
+    for h in &holes_2x {
+        area2_2x -= signed_area2(h);
+    }
+    if area2_2x <= 0 {
+        return Err("CONTINUOUS_NONPOSITIVE_AREA".into());
+    }
+
+    let max_abs_2x = outer_2x
+        .iter()
+        .chain(holes_2x.iter().flatten())
+        .map(|p| p[0].abs().max(p[1].abs()) as u128)
+        .max()
+        .unwrap_or(1);
+    let mut sub_scale = 256u64;
+    for s in [16384u64, 8192, 4096, 2048, 1024, 512, 256] {
+        let s128 = s as u128;
+        let area_ok = (area2_2x as u128).checked_mul(s128 * s128).map_or(false, |v| v <= u64::MAX as u128);
+        let coord_ok = max_abs_2x * s128 <= (i64::MAX as u128) / 8;
+        if area_ok && coord_ok {
+            sub_scale = s;
+            break;
+        }
+    }
+    let s64 = sub_scale as i64;
+    let s128 = sub_scale as u128;
+    let room_area2_sub = as_u64((area2_2x as u128) * s128 * s128)?;
+
+    let base_tris = if holes_2x.is_empty() {
+        triangulate_simple_ccw(&outer_2x)?
+    } else {
+        crate::building::triangulate_polygon_with_holes(&outer_2x, &holes_2x)?
+    };
+    let scale_pt = |p: Pt| -> Pt { [p[0] * s64, p[1] * s64] };
+    let outer_sub: Vec<Pt> = outer_2x.iter().copied().map(scale_pt).collect();
+    let holes_sub: Vec<Vec<Pt>> = holes_2x.iter().map(|h| h.iter().copied().map(scale_pt).collect()).collect();
+
+    let mut room_nodes: Vec<(usize, Pt, u128, u128)> = Vec::new();
+    for uid in 0..g.nodes.len() {
+        if let Some((r_idx, pt_2x)) = node_meta[uid] {
+            if r_idx == ri {
+                if let Some(nhi) = node_hi[uid] {
+                    if pot[uid] < u128::MAX {
+                        room_nodes.push((uid, scale_pt(pt_2x), pot[uid], nhi));
+                    }
+                }
+            }
+        }
+    }
+    if room_nodes.is_empty() {
+        return Err(format!("CONTINUOUS_NO_ROOM_NODES {}", room.id));
+    }
+
+    #[derive(Clone, Copy)]
+    struct VertInfo {
+        lo: u128,
+        hi: u128,
+        witness_node: usize,
+        witness_wh: u128,
+    }
+    let mut vcache: Map<Pt, VertInfo> = Map::new();
+    let mut eval_pt = |pt: Pt| -> Res<VertInfo> {
+        if let Some(&v) = vcache.get(&pt) {
+            return Ok(v);
+        }
+        let mut cands: Vec<(u128, u128, u128, usize, Pt)> = Vec::with_capacity(room_nodes.len());
+        for &(uid, u_sub, u_pot, u_hi) in &room_nodes {
+            let (sl, sh) = seg_bracket_sub(pt, u_sub, s128);
+            cands.push((u_pot + sl, u_hi + sh, sh, uid, u_sub));
+        }
+        cands.sort_unstable_by_key(|c| (c.0, c.1, c.3));
+        let mut best_lo = u128::MAX;
+        let mut best_hi = u128::MAX;
+        let mut best_node = 0usize;
+        let mut best_wh = 0u128;
+        for (clo, chi, sh, uid, u_sub) in cands {
+            if clo >= best_lo && chi >= best_hi {
+                continue;
+            }
+            if segment_visible(&outer_sub, &holes_sub, pt, u_sub) {
+                if clo < best_lo {
+                    best_lo = clo;
+                }
+                if chi < best_hi {
+                    best_hi = chi;
+                    best_node = uid;
+                    best_wh = sh;
+                }
+            }
+        }
+        if best_lo == u128::MAX || best_hi == u128::MAX {
+            return Err(format!("CONTINUOUS_VERTEX_UNREACHABLE {} {:?}", room.id, pt));
+        }
+        let info = VertInfo { lo: best_lo, hi: best_hi, witness_node: best_node, witness_wh: best_wh };
+        vcache.insert(pt, info);
+        Ok(info)
+    };
+
+    let mut tri_bounds = |t: [Pt; 3]| -> Res<(u128, u128)> {
+        let vs = [eval_pt(t[0])?, eval_pt(t[1])?, eval_pt(t[2])?];
+        let mut u_min = u128::MAX;
+        let mut l_max = 0u128;
+        for i in 0..3 {
+            l_max = l_max.max(vs[i].lo);
+            let mut max_seg = 0u128;
+            for j in 0..3 {
+                if i != j {
+                    max_seg = max_seg.max(seg_bracket_sub(t[i], t[j], s128).1);
+                }
+            }
+            u_min = u_min.min(vs[i].hi + max_seg);
+        }
+        Ok((u_min, l_max))
+    };
+
+    let mut pq: BinaryHeap<TriState> = BinaryHeap::new();
+    let mut frozen: Vec<(u128, [Pt; 3])> = Vec::new();
+    let mut max_lo = 0u128;
+    let mut uid_seq = 0usize;
+
+    for t2x in base_tris {
+        let t = [scale_pt(t2x[0]), scale_pt(t2x[1]), scale_pt(t2x[2])];
+        let (u, l) = tri_bounds(t)?;
+        max_lo = max_lo.max(l);
+        pq.push(TriState { u, uid: uid_seq, tri: t });
+        uid_seq += 1;
+    }
+
+    while let Some(top) = pq.peek() {
+        if pq.len() + frozen.len() >= MAX_LEAVES {
+            break;
+        }
+        let frozen_max = frozen.iter().map(|x| x.0).max().unwrap_or(0);
+        let cur_max_u = top.u.max(frozen_max);
+        if cur_max_u.saturating_sub(max_lo) <= TOL_UNITS {
+            break;
+        }
+        let ts = pq.pop().unwrap();
+        let t = ts.tri;
+        let mut best_edge = (0usize, 1usize, 2usize, 0i128);
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = 3 - i - j;
+            let dx = t[i][0] as i128 - t[j][0] as i128;
+            let dy = t[i][1] as i128 - t[j][1] as i128;
+            let l2 = dx * dx + dy * dy;
+            if i == 0 || l2 > best_edge.3 {
+                best_edge = (i, j, k, l2);
+            }
+        }
+        let (i, j, k, _) = best_edge;
+        let sx = t[i][0] as i128 + t[j][0] as i128;
+        let sy = t[i][1] as i128 + t[j][1] as i128;
+        if sx % 2 != 0 || sy % 2 != 0 {
+            frozen.push((ts.u, t));
+            continue;
+        }
+        let m: Pt = [(sx / 2) as i64, (sy / 2) as i64];
+        for c in [[t[i], m, t[k]], [m, t[j], t[k]]] {
+            let (cu, cl) = tri_bounds(c)?;
+            max_lo = max_lo.max(cl);
+            pq.push(TriState { u: cu, uid: uid_seq, tri: c });
+            uid_seq += 1;
+        }
+    }
+
+    let hi_cont = pq
+        .iter()
+        .map(|x| x.u)
+        .chain(frozen.iter().map(|x| x.0))
+        .max()
+        .unwrap_or(0);
+    let converged = hi_cont.saturating_sub(max_lo) <= TOL_UNITS;
+
+    let mut all_leaves: Vec<[Pt; 3]> = pq.into_iter().map(|x| x.tri).chain(frozen.into_iter().map(|x| x.1)).collect();
+    all_leaves.sort();
+
+    // Deterministic indexed vertex & leaf serialization + exact area2 conservation check
+    let mut pt_index: Map<Pt, usize> = Map::new();
+    for t in &all_leaves {
+        for &p in t {
+            pt_index.insert(p, 0);
+        }
+    }
+    let mut vertices_json: Vec<V> = Vec::with_capacity(pt_index.len());
+    let mut worst_pt_sub: Pt = [0, 0];
+    let mut worst_lo = 0u128;
+    let mut has_worst = false;
+    for (idx, (pt, slot)) in pt_index.iter_mut().enumerate() {
+        *slot = idx;
+        let info = vcache[pt];
+        if !has_worst || info.lo > worst_lo {
+            worst_lo = info.lo;
+            worst_pt_sub = *pt;
+            has_worst = true;
+        }
+        vertices_json.push(json!({
+            "pt_sub": [pt[0], pt[1]],
+            "lo": as_u64(info.lo)?,
+            "hi": as_u64(info.hi)?,
+            "witness_node": info.witness_node,
+            "witness_wh": as_u64(info.witness_wh)?,
+        }));
+    }
+
+    let mut sum_area2 = 0i128;
+    let mut leaves_json: Vec<[usize; 3]> = Vec::with_capacity(all_leaves.len());
+    for t in &all_leaves {
+        let a2 = cross128(t[0], t[1], t[2]);
+        if a2 <= 0 {
+            return Err("CONTINUOUS_NON_CCW_LEAF".into());
+        }
+        sum_area2 += a2;
+        leaves_json.push([pt_index[&t[0]], pt_index[&t[1]], pt_index[&t[2]]]);
+    }
+    if sum_area2 != (room_area2_sub as i128) {
+        return Err(format!("CONTINUOUS_AREA_MISMATCH got={sum_area2} expected={room_area2_sub}"));
+    }
+
+    Ok(json!({
+        "room": room.id,
+        "storey": room.storey,
+        "scale": CERT_SCALE as u64,
+        "sub_scale": sub_scale,
+        "outer_2x_mm": outer_2x,
+        "holes_2x_mm": holes_2x,
+        "room_area2_sub": room_area2_sub,
+        "lo": as_u64(max_lo)?,
+        "hi": as_u64(hi_cont)?,
+        "lo_m": max_lo as f64 / CERT_SCALE as f64,
+        "hi_m": hi_cont as f64 / CERT_SCALE as f64,
+        "converged": converged,
+        "leaf_count": leaves_json.len(),
+        "worst_pt_sub": worst_pt_sub,
+        "leaves": leaves_json,
+        "vertices": vertices_json,
     }))
 }

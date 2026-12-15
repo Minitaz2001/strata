@@ -349,7 +349,63 @@ def main():
     t6 = json.loads(json.dumps(base_cert))
     t6["exits"] = [-1]
     assert cert_checker.verify_certificate(t6)[0] is False, "tamper T6 (negative exit id) accepted"
-    print("OK 12: proof-carrying travel certificates verified (tower, 3-storey ring, wide hole, IBC) + 6/6 tamper mutations rejected")
+
+    # L0.7: whole-room continuous bracket on wide_hole + 3 continuous-cover tamper tests
+    wide_cert = run_strata({**wide_hole_doc(), "certificates": True})["certificates"]["building_egress"]
+    assert wide_cert["continuous_scope"] == "whole_room_exact_dyadic"
+    wcc = wide_cert["continuous_claims"][0]
+    assert wcc["converged"] is True and 13.3137 <= wcc["lo_m"] <= wcc["hi_m"] <= 13.3147, (wcc["lo_m"], wcc["hi_m"])
+    assert cert_checker.verify_certificate(wide_cert)[0] is True
+
+    # T7: drop a leaf triangle -> rejected by exact integer area conservation
+    t7 = json.loads(json.dumps(wide_cert))
+    t7["continuous_claims"][0]["leaves"].pop()
+    t7["continuous_claims"][0]["leaf_count"] = len(t7["continuous_claims"][0]["leaves"])
+    assert cert_checker.verify_certificate(t7)[0] is False, "tamper T7 (dropped leaf) accepted"
+
+    # T8: shrink continuous hi below a leaf's U(T) -> rejected
+    t8 = json.loads(json.dumps(wide_cert))
+    t8["continuous_claims"][0]["hi"] = max(0, t8["continuous_claims"][0]["lo"])
+    assert cert_checker.verify_certificate(t8)[0] is False, "tamper T8 (shrunk continuous hi) accepted"
+
+    # T9: forge a vertex witness (shrink witness_wh below seg_hi) -> rejected
+    t9 = json.loads(json.dumps(wide_cert))
+    for v in t9["continuous_claims"][0]["vertices"]:
+        if v["witness_wh"] > 0:
+            v["witness_wh"] -= 1
+            break
+    assert cert_checker.verify_certificate(t9)[0] is False, "tamper T9 (forged vertex witness) accepted"
+    print(f"OK 12: proof-carrying travel certificates + L0.7 continuous cover (wide_hole [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m) + 9/9 tamper rejections")
+
+    # 13. L0.7 IFCX export (--ifcx CLI & "ifcx": true) + fire-separation matrix & diff gate
+    bk_path = ROOT / "fixtures" / "brooklyn_walkup.json"
+    bk_raw = json.loads(bk_path.read_text(encoding="utf-8"))
+    bk_out = run_strata({**bk_raw, "ifcx": True, "certificates": True})
+    assert cert_checker.verify_document(bk_out)[0] is True
+    assert bk_out["separations"]["pass"] is True
+    cli_ifcx1 = subprocess.check_output([str(EXE), "--ifcx", str(bk_path)], text=True)
+    cli_ifcx2 = subprocess.check_output([str(EXE), "--ifcx", str(bk_path)], text=True)
+    assert cli_ifcx1 == cli_ifcx2, "IFCX CLI output not deterministic"
+    ifcx = json.loads(cli_ifcx1)
+    assert ifcx["schema"] == "ifcx/1"
+    by_p = {n["path"]: n for n in ifcx["data"]}
+    for n in ifcx["data"]:
+        for cp in n["children"].values():
+            assert cp in by_p, f"dangling IFCX child {cp}"
+    b_room_area = sum(r["area"] for s in bk_out["storeys"] for r in s["rooms"])
+    i_room_area = sum(n["attributes"]["bsi::ifc::prop::area_m2"] for n in ifcx["data"] if n["attributes"].get("bsi::ifc::class", {}).get("code") == "IfcSpace")
+    check_close(i_room_area, b_room_area, 1e-9, "IFCX room area conservation")
+    b_slab_area = sum(i["area_m2"] for s in bk_out["slabs_2lsb"] for i in s["interfaces"])
+    i_slab_area = sum(n["attributes"]["bsi::ifc::prop::area_m2"] for n in ifcx["data"] if n["attributes"].get("bsi::ifc::class", {}).get("code") == "IfcRelSpaceBoundary2ndLevel")
+    check_close(i_slab_area, b_slab_area, 1e-9, "IFCX 2LSB slab area conservation")
+
+    bk_unrated = json.loads(json.dumps(bk_raw))
+    del bk_unrated["storeys"][0]["slab_rating_hr"]
+    bk_unrated_out = run_strata(bk_unrated)
+    assert bk_unrated_out["separations"]["pass"] is False
+    g_sep = cli_diff(bk_out, bk_unrated_out)
+    assert g_sep["issue_gate_blocked"] is True and "SEPARATION_VIOLATION" in g_sep["blocked_codes"], g_sep
+    print("OK 13: L0.7 IFCX export deterministic & area-conserving + fire-separation matrix & SEPARATION_VIOLATION gate")
 
 
 def virtual_boundaries(raw):

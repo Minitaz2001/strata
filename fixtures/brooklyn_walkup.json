@@ -1,0 +1,2145 @@
+{
+ "schema": "building/1",
+ "outside": -12.0,
+ "u": {
+  "outside": 0.35,
+  "inside": 1.4,
+  "slab": 0.9,
+  "virtual": 6.0,
+  "door": 2.0
+ },
+ "vertices": {
+  "v0_0": [
+   0,
+   0
+  ],
+  "v3900_0": [
+   3900,
+   0
+  ],
+  "v3900_18000": [
+   3900,
+   18000
+  ],
+  "v2600_18000": [
+   2600,
+   18000
+  ],
+  "v2600_6000": [
+   2600,
+   6000
+  ],
+  "v0_6000": [
+   0,
+   6000
+  ],
+  "v7620_0": [
+   7620,
+   0
+  ],
+  "v7620_27000": [
+   7620,
+   27000
+  ],
+  "v0_27000": [
+   0,
+   27000
+  ],
+  "v0_18000": [
+   0,
+   18000
+  ],
+  "v2600_11000": [
+   2600,
+   11000
+  ],
+  "v0_11000": [
+   0,
+   11000
+  ],
+  "v2600_13000": [
+   2600,
+   13000
+  ],
+  "v0_13000": [
+   0,
+   13000
+  ],
+  "v1000_0": [
+   1000,
+   0
+  ],
+  "v2200_0": [
+   2200,
+   0
+  ],
+  "v4800_0": [
+   4800,
+   0
+  ],
+  "v6600_0": [
+   6600,
+   0
+  ],
+  "v3000_27000": [
+   3000,
+   27000
+  ],
+  "v3900_27000": [
+   3900,
+   27000
+  ],
+  "v2600_9800": [
+   2600,
+   9800
+  ],
+  "v2600_10700": [
+   2600,
+   10700
+  ],
+  "v2600_11500": [
+   2600,
+   11500
+  ],
+  "v2600_12400": [
+   2600,
+   12400
+  ],
+  "v2600_13300": [
+   2600,
+   13300
+  ],
+  "v2600_14200": [
+   2600,
+   14200
+  ],
+  "v4800_4000": [
+   4800,
+   4000
+  ],
+  "v0_4000": [
+   0,
+   4000
+  ],
+  "v7620_4000": [
+   7620,
+   4000
+  ],
+  "v2000_4000": [
+   2000,
+   4000
+  ],
+  "v2000_6000": [
+   2000,
+   6000
+  ],
+  "v3900_4000": [
+   3900,
+   4000
+  ],
+  "v3900_6000": [
+   3900,
+   6000
+  ],
+  "v7620_6000": [
+   7620,
+   6000
+  ],
+  "v5620_6000": [
+   5620,
+   6000
+  ],
+  "v5620_8500": [
+   5620,
+   8500
+  ],
+  "v3900_8500": [
+   3900,
+   8500
+  ],
+  "v7620_8500": [
+   7620,
+   8500
+  ],
+  "v7620_10500": [
+   7620,
+   10500
+  ],
+  "v5620_10500": [
+   5620,
+   10500
+  ],
+  "v5620_13000": [
+   5620,
+   13000
+  ],
+  "v3900_13000": [
+   3900,
+   13000
+  ],
+  "v5620_16000": [
+   5620,
+   16000
+  ],
+  "v3900_16000": [
+   3900,
+   16000
+  ],
+  "v5620_14500": [
+   5620,
+   14500
+  ],
+  "v7620_14500": [
+   7620,
+   14500
+  ],
+  "v7620_16000": [
+   7620,
+   16000
+  ],
+  "v7620_18000": [
+   7620,
+   18000
+  ],
+  "v4800_18000": [
+   4800,
+   18000
+  ],
+  "v4800_21000": [
+   4800,
+   21000
+  ],
+  "v0_21000": [
+   0,
+   21000
+  ],
+  "v7620_21000": [
+   7620,
+   21000
+  ],
+  "v2750_6000": [
+   2750,
+   6000
+  ],
+  "v3650_6000": [
+   3650,
+   6000
+  ],
+  "v2000_4300": [
+   2000,
+   4300
+  ],
+  "v2000_5100": [
+   2000,
+   5100
+  ],
+  "v4800_500": [
+   4800,
+   500
+  ],
+  "v4800_1400": [
+   4800,
+   1400
+  ],
+  "v3900_6600": [
+   3900,
+   6600
+  ],
+  "v3900_7500": [
+   3900,
+   7500
+  ],
+  "v5620_6600": [
+   5620,
+   6600
+  ],
+  "v5620_7400": [
+   5620,
+   7400
+  ],
+  "v3900_13300": [
+   3900,
+   13300
+  ],
+  "v3900_14200": [
+   3900,
+   14200
+  ],
+  "v5620_14800": [
+   5620,
+   14800
+  ],
+  "v5620_15600": [
+   5620,
+   15600
+  ],
+  "v4800_19000": [
+   4800,
+   19000
+  ],
+  "v4800_19900": [
+   4800,
+   19900
+  ]
+ },
+ "storeys": [
+  {
+   "id": "L1",
+   "z_mm": 0,
+   "height_mm": 4270,
+   "rooms": [
+    {
+     "id": "L1_Lobby",
+     "loop": [
+      "v0_0",
+      "v3900_0",
+      "v3900_18000",
+      "v2600_18000",
+      "v2600_6000",
+      "v0_6000"
+     ],
+     "temp": 18.0,
+     "occupancy": "R-2",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L1_Retail",
+     "loop": [
+      "v3900_0",
+      "v7620_0",
+      "v7620_27000",
+      "v0_27000",
+      "v0_18000",
+      "v3900_18000"
+     ],
+     "temp": 18.0,
+     "watts": 800.0,
+     "occupancy": "M",
+     "tenancy": "RETAIL",
+     "load_factor_ft2": 60
+    },
+    {
+     "id": "L1_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L1_Elev",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    },
+    {
+     "id": "L1_StairB",
+     "loop": [
+      "v0_13000",
+      "v2600_13000",
+      "v2600_18000",
+      "v0_18000"
+     ],
+     "exit_enclosure": true
+    }
+   ],
+   "doors": [
+    {
+     "id": "L1_D_Street",
+     "a": "v1000_0",
+     "b": "v2200_0",
+     "height": 2400,
+     "rooms": [
+      "L1_Lobby",
+      "OUT"
+     ],
+     "exit": {
+      "kind": "public_way"
+     },
+     "clear_width_mm": 1150
+    },
+    {
+     "id": "L1_D_Retail",
+     "a": "v4800_0",
+     "b": "v6600_0",
+     "height": 2400,
+     "rooms": [
+      "L1_Retail",
+      "OUT"
+     ],
+     "exit": {
+      "kind": "public_way"
+     },
+     "clear_width_mm": 1750
+    },
+    {
+     "id": "L1_D_RetailRear",
+     "a": "v3000_27000",
+     "b": "v3900_27000",
+     "height": 2100,
+     "rooms": [
+      "L1_Retail",
+      "OUT"
+     ],
+     "exit": {
+      "kind": "yard",
+      "discharge_to_public_way": true
+     },
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L1_D_StairA",
+     "a": "v2600_9800",
+     "b": "v2600_10700",
+     "height": 2100,
+     "rooms": [
+      "L1_Lobby",
+      "L1_StairA"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L1_D_Elev",
+     "a": "v2600_11500",
+     "b": "v2600_12400",
+     "height": 2100,
+     "rooms": [
+      "L1_Lobby",
+      "L1_Elev"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L1_D_StairB",
+     "a": "v2600_13300",
+     "b": "v2600_14200",
+     "height": 2100,
+     "rooms": [
+      "L1_Lobby",
+      "L1_StairB"
+     ],
+     "clear_width_mm": 850
+    }
+   ],
+   "virtual": [],
+   "slab_rating_hr": 1.0,
+   "slab_stc": 52,
+   "wall_ratings": [
+    {
+     "rooms": [
+      "L1_Retail",
+      "L1_Lobby"
+     ],
+     "fire_rating_hr": 1.0,
+     "stc": 52
+    }
+   ]
+  },
+  {
+   "id": "L2",
+   "z_mm": 4270,
+   "height_mm": 3050,
+   "rooms": [
+    {
+     "id": "L2_A_Living",
+     "loop": [
+      "v0_0",
+      "v4800_0",
+      "v4800_4000",
+      "v0_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_A_Bed",
+     "loop": [
+      "v4800_0",
+      "v7620_0",
+      "v7620_4000",
+      "v4800_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_A_Bath",
+     "loop": [
+      "v0_4000",
+      "v2000_4000",
+      "v2000_6000",
+      "v0_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_A_Foyer",
+     "loop": [
+      "v2000_4000",
+      "v3900_4000",
+      "v3900_6000",
+      "v2000_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_A_Kitchen",
+     "loop": [
+      "v3900_4000",
+      "v7620_4000",
+      "v7620_6000",
+      "v3900_6000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_B_Kitchen",
+     "loop": [
+      "v3900_6000",
+      "v5620_6000",
+      "v5620_8500",
+      "v3900_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_B_Bath",
+     "loop": [
+      "v5620_6000",
+      "v7620_6000",
+      "v7620_8500",
+      "v5620_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_B_Living",
+     "loop": [
+      "v3900_8500",
+      "v7620_8500",
+      "v7620_10500",
+      "v5620_10500",
+      "v5620_13000",
+      "v3900_13000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_C_Foyer",
+     "loop": [
+      "v3900_13000",
+      "v5620_13000",
+      "v5620_16000",
+      "v3900_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_C_Bath",
+     "loop": [
+      "v5620_14500",
+      "v7620_14500",
+      "v7620_16000",
+      "v5620_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_C_Kitchen",
+     "loop": [
+      "v3900_16000",
+      "v7620_16000",
+      "v7620_18000",
+      "v3900_18000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_C_Living",
+     "loop": [
+      "v0_18000",
+      "v4800_18000",
+      "v4800_21000",
+      "v0_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_C_Bed",
+     "loop": [
+      "v4800_18000",
+      "v7620_18000",
+      "v7620_21000",
+      "v4800_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L2_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_Hall",
+     "loop": [
+      "v2600_6000",
+      "v3900_6000",
+      "v3900_18000",
+      "v2600_18000"
+     ],
+     "occupancy": "R-2",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L2_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L2_Elev",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    },
+    {
+     "id": "L2_StairB",
+     "loop": [
+      "v0_13000",
+      "v2600_13000",
+      "v2600_18000",
+      "v0_18000"
+     ],
+     "exit_enclosure": true
+    }
+   ],
+   "doors": [
+    {
+     "id": "L2_D_A",
+     "a": "v2750_6000",
+     "b": "v3650_6000",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_A_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_ABath",
+     "a": "v2000_4300",
+     "b": "v2000_5100",
+     "height": 2100,
+     "rooms": [
+      "L2_A_Foyer",
+      "L2_A_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L2_D_ABed",
+     "a": "v4800_500",
+     "b": "v4800_1400",
+     "height": 2100,
+     "rooms": [
+      "L2_A_Living",
+      "L2_A_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_B",
+     "a": "v3900_6600",
+     "b": "v3900_7500",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_B_Kitchen"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_BBath",
+     "a": "v5620_6600",
+     "b": "v5620_7400",
+     "height": 2100,
+     "rooms": [
+      "L2_B_Kitchen",
+      "L2_B_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L2_D_C",
+     "a": "v3900_13300",
+     "b": "v3900_14200",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_C_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_CBath",
+     "a": "v5620_14800",
+     "b": "v5620_15600",
+     "height": 2100,
+     "rooms": [
+      "L2_C_Foyer",
+      "L2_C_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L2_D_CBed",
+     "a": "v4800_19000",
+     "b": "v4800_19900",
+     "height": 2100,
+     "rooms": [
+      "L2_C_Living",
+      "L2_C_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_StairA",
+     "a": "v2600_9800",
+     "b": "v2600_10700",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_StairA"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_Elev",
+     "a": "v2600_11500",
+     "b": "v2600_12400",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_Elev"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L2_D_StairB",
+     "a": "v2600_13300",
+     "b": "v2600_14200",
+     "height": 2100,
+     "rooms": [
+      "L2_Hall",
+      "L2_StairB"
+     ],
+     "clear_width_mm": 850
+    }
+   ],
+   "virtual": [
+    [
+     "L2_A_Foyer",
+     "L2_A_Living"
+    ],
+    [
+     "L2_A_Foyer",
+     "L2_A_Kitchen"
+    ],
+    [
+     "L2_A_Living",
+     "L2_A_Kitchen"
+    ],
+    [
+     "L2_B_Kitchen",
+     "L2_B_Living"
+    ],
+    [
+     "L2_C_Foyer",
+     "L2_C_Kitchen"
+    ],
+    [
+     "L2_C_Kitchen",
+     "L2_C_Living"
+    ]
+   ]
+  },
+  {
+   "id": "L3",
+   "z_mm": 7320,
+   "height_mm": 3050,
+   "rooms": [
+    {
+     "id": "L3_A_Living",
+     "loop": [
+      "v0_0",
+      "v4800_0",
+      "v4800_4000",
+      "v0_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_A_Bed",
+     "loop": [
+      "v4800_0",
+      "v7620_0",
+      "v7620_4000",
+      "v4800_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_A_Bath",
+     "loop": [
+      "v0_4000",
+      "v2000_4000",
+      "v2000_6000",
+      "v0_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_A_Foyer",
+     "loop": [
+      "v2000_4000",
+      "v3900_4000",
+      "v3900_6000",
+      "v2000_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_A_Kitchen",
+     "loop": [
+      "v3900_4000",
+      "v7620_4000",
+      "v7620_6000",
+      "v3900_6000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_B_Kitchen",
+     "loop": [
+      "v3900_6000",
+      "v5620_6000",
+      "v5620_8500",
+      "v3900_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_B_Bath",
+     "loop": [
+      "v5620_6000",
+      "v7620_6000",
+      "v7620_8500",
+      "v5620_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_B_Living",
+     "loop": [
+      "v3900_8500",
+      "v7620_8500",
+      "v7620_10500",
+      "v5620_10500",
+      "v5620_13000",
+      "v3900_13000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_C_Foyer",
+     "loop": [
+      "v3900_13000",
+      "v5620_13000",
+      "v5620_16000",
+      "v3900_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_C_Bath",
+     "loop": [
+      "v5620_14500",
+      "v7620_14500",
+      "v7620_16000",
+      "v5620_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_C_Kitchen",
+     "loop": [
+      "v3900_16000",
+      "v7620_16000",
+      "v7620_18000",
+      "v3900_18000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_C_Living",
+     "loop": [
+      "v0_18000",
+      "v4800_18000",
+      "v4800_21000",
+      "v0_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_C_Bed",
+     "loop": [
+      "v4800_18000",
+      "v7620_18000",
+      "v7620_21000",
+      "v4800_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L3_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_Hall",
+     "loop": [
+      "v2600_6000",
+      "v3900_6000",
+      "v3900_18000",
+      "v2600_18000"
+     ],
+     "occupancy": "R-2",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L3_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L3_Elev",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    },
+    {
+     "id": "L3_StairB",
+     "loop": [
+      "v0_13000",
+      "v2600_13000",
+      "v2600_18000",
+      "v0_18000"
+     ],
+     "exit_enclosure": true
+    }
+   ],
+   "doors": [
+    {
+     "id": "L3_D_A",
+     "a": "v2750_6000",
+     "b": "v3650_6000",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_A_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_ABath",
+     "a": "v2000_4300",
+     "b": "v2000_5100",
+     "height": 2100,
+     "rooms": [
+      "L3_A_Foyer",
+      "L3_A_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L3_D_ABed",
+     "a": "v4800_500",
+     "b": "v4800_1400",
+     "height": 2100,
+     "rooms": [
+      "L3_A_Living",
+      "L3_A_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_B",
+     "a": "v3900_6600",
+     "b": "v3900_7500",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_B_Kitchen"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_BBath",
+     "a": "v5620_6600",
+     "b": "v5620_7400",
+     "height": 2100,
+     "rooms": [
+      "L3_B_Kitchen",
+      "L3_B_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L3_D_C",
+     "a": "v3900_13300",
+     "b": "v3900_14200",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_C_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_CBath",
+     "a": "v5620_14800",
+     "b": "v5620_15600",
+     "height": 2100,
+     "rooms": [
+      "L3_C_Foyer",
+      "L3_C_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L3_D_CBed",
+     "a": "v4800_19000",
+     "b": "v4800_19900",
+     "height": 2100,
+     "rooms": [
+      "L3_C_Living",
+      "L3_C_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_StairA",
+     "a": "v2600_9800",
+     "b": "v2600_10700",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_StairA"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_Elev",
+     "a": "v2600_11500",
+     "b": "v2600_12400",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_Elev"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L3_D_StairB",
+     "a": "v2600_13300",
+     "b": "v2600_14200",
+     "height": 2100,
+     "rooms": [
+      "L3_Hall",
+      "L3_StairB"
+     ],
+     "clear_width_mm": 850
+    }
+   ],
+   "virtual": [
+    [
+     "L3_A_Foyer",
+     "L3_A_Living"
+    ],
+    [
+     "L3_A_Foyer",
+     "L3_A_Kitchen"
+    ],
+    [
+     "L3_A_Living",
+     "L3_A_Kitchen"
+    ],
+    [
+     "L3_B_Kitchen",
+     "L3_B_Living"
+    ],
+    [
+     "L3_C_Foyer",
+     "L3_C_Kitchen"
+    ],
+    [
+     "L3_C_Kitchen",
+     "L3_C_Living"
+    ]
+   ]
+  },
+  {
+   "id": "L4",
+   "z_mm": 10370,
+   "height_mm": 3050,
+   "rooms": [
+    {
+     "id": "L4_A_Living",
+     "loop": [
+      "v0_0",
+      "v4800_0",
+      "v4800_4000",
+      "v0_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_A_Bed",
+     "loop": [
+      "v4800_0",
+      "v7620_0",
+      "v7620_4000",
+      "v4800_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_A_Bath",
+     "loop": [
+      "v0_4000",
+      "v2000_4000",
+      "v2000_6000",
+      "v0_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_A_Foyer",
+     "loop": [
+      "v2000_4000",
+      "v3900_4000",
+      "v3900_6000",
+      "v2000_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_A_Kitchen",
+     "loop": [
+      "v3900_4000",
+      "v7620_4000",
+      "v7620_6000",
+      "v3900_6000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_B_Kitchen",
+     "loop": [
+      "v3900_6000",
+      "v5620_6000",
+      "v5620_8500",
+      "v3900_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_B_Bath",
+     "loop": [
+      "v5620_6000",
+      "v7620_6000",
+      "v7620_8500",
+      "v5620_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_B_Living",
+     "loop": [
+      "v3900_8500",
+      "v7620_8500",
+      "v7620_10500",
+      "v5620_10500",
+      "v5620_13000",
+      "v3900_13000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_C_Foyer",
+     "loop": [
+      "v3900_13000",
+      "v5620_13000",
+      "v5620_16000",
+      "v3900_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_C_Bath",
+     "loop": [
+      "v5620_14500",
+      "v7620_14500",
+      "v7620_16000",
+      "v5620_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_C_Kitchen",
+     "loop": [
+      "v3900_16000",
+      "v7620_16000",
+      "v7620_18000",
+      "v3900_18000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_C_Living",
+     "loop": [
+      "v0_18000",
+      "v4800_18000",
+      "v4800_21000",
+      "v0_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_C_Bed",
+     "loop": [
+      "v4800_18000",
+      "v7620_18000",
+      "v7620_21000",
+      "v4800_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L4_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_Hall",
+     "loop": [
+      "v2600_6000",
+      "v3900_6000",
+      "v3900_18000",
+      "v2600_18000"
+     ],
+     "occupancy": "R-2",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L4_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L4_Elev",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    },
+    {
+     "id": "L4_StairB",
+     "loop": [
+      "v0_13000",
+      "v2600_13000",
+      "v2600_18000",
+      "v0_18000"
+     ],
+     "exit_enclosure": true
+    }
+   ],
+   "doors": [
+    {
+     "id": "L4_D_A",
+     "a": "v2750_6000",
+     "b": "v3650_6000",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_A_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_ABath",
+     "a": "v2000_4300",
+     "b": "v2000_5100",
+     "height": 2100,
+     "rooms": [
+      "L4_A_Foyer",
+      "L4_A_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L4_D_ABed",
+     "a": "v4800_500",
+     "b": "v4800_1400",
+     "height": 2100,
+     "rooms": [
+      "L4_A_Living",
+      "L4_A_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_B",
+     "a": "v3900_6600",
+     "b": "v3900_7500",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_B_Kitchen"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_BBath",
+     "a": "v5620_6600",
+     "b": "v5620_7400",
+     "height": 2100,
+     "rooms": [
+      "L4_B_Kitchen",
+      "L4_B_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L4_D_C",
+     "a": "v3900_13300",
+     "b": "v3900_14200",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_C_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_CBath",
+     "a": "v5620_14800",
+     "b": "v5620_15600",
+     "height": 2100,
+     "rooms": [
+      "L4_C_Foyer",
+      "L4_C_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L4_D_CBed",
+     "a": "v4800_19000",
+     "b": "v4800_19900",
+     "height": 2100,
+     "rooms": [
+      "L4_C_Living",
+      "L4_C_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_StairA",
+     "a": "v2600_9800",
+     "b": "v2600_10700",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_StairA"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_Elev",
+     "a": "v2600_11500",
+     "b": "v2600_12400",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_Elev"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L4_D_StairB",
+     "a": "v2600_13300",
+     "b": "v2600_14200",
+     "height": 2100,
+     "rooms": [
+      "L4_Hall",
+      "L4_StairB"
+     ],
+     "clear_width_mm": 850
+    }
+   ],
+   "virtual": [
+    [
+     "L4_A_Foyer",
+     "L4_A_Living"
+    ],
+    [
+     "L4_A_Foyer",
+     "L4_A_Kitchen"
+    ],
+    [
+     "L4_A_Living",
+     "L4_A_Kitchen"
+    ],
+    [
+     "L4_B_Kitchen",
+     "L4_B_Living"
+    ],
+    [
+     "L4_C_Foyer",
+     "L4_C_Kitchen"
+    ],
+    [
+     "L4_C_Kitchen",
+     "L4_C_Living"
+    ]
+   ]
+  },
+  {
+   "id": "L5",
+   "z_mm": 13420,
+   "height_mm": 3050,
+   "rooms": [
+    {
+     "id": "L5_A_Living",
+     "loop": [
+      "v0_0",
+      "v4800_0",
+      "v4800_4000",
+      "v0_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_A_Bed",
+     "loop": [
+      "v4800_0",
+      "v7620_0",
+      "v7620_4000",
+      "v4800_4000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_A_Bath",
+     "loop": [
+      "v0_4000",
+      "v2000_4000",
+      "v2000_6000",
+      "v0_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_A_Foyer",
+     "loop": [
+      "v2000_4000",
+      "v3900_4000",
+      "v3900_6000",
+      "v2000_6000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_A_Kitchen",
+     "loop": [
+      "v3900_4000",
+      "v7620_4000",
+      "v7620_6000",
+      "v3900_6000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_A",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_B_Kitchen",
+     "loop": [
+      "v3900_6000",
+      "v5620_6000",
+      "v5620_8500",
+      "v3900_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_B_Bath",
+     "loop": [
+      "v5620_6000",
+      "v7620_6000",
+      "v7620_8500",
+      "v5620_8500"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_B_Living",
+     "loop": [
+      "v3900_8500",
+      "v7620_8500",
+      "v7620_10500",
+      "v5620_10500",
+      "v5620_13000",
+      "v3900_13000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_B",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_C_Foyer",
+     "loop": [
+      "v3900_13000",
+      "v5620_13000",
+      "v5620_16000",
+      "v3900_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_C_Bath",
+     "loop": [
+      "v5620_14500",
+      "v7620_14500",
+      "v7620_16000",
+      "v5620_16000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_C_Kitchen",
+     "loop": [
+      "v3900_16000",
+      "v7620_16000",
+      "v7620_18000",
+      "v3900_18000"
+     ],
+     "temp": 21.0,
+     "watts": 300.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_C_Living",
+     "loop": [
+      "v0_18000",
+      "v4800_18000",
+      "v4800_21000",
+      "v0_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_C_Bed",
+     "loop": [
+      "v4800_18000",
+      "v7620_18000",
+      "v7620_21000",
+      "v4800_21000"
+     ],
+     "temp": 21.0,
+     "occupancy": "R-2",
+     "tenancy": "L5_C",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_Hall",
+     "loop": [
+      "v2600_6000",
+      "v3900_6000",
+      "v3900_18000",
+      "v2600_18000"
+     ],
+     "occupancy": "R-2",
+     "load_factor_ft2": 200
+    },
+    {
+     "id": "L5_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L5_Elev",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    },
+    {
+     "id": "L5_StairB",
+     "loop": [
+      "v0_13000",
+      "v2600_13000",
+      "v2600_18000",
+      "v0_18000"
+     ],
+     "exit_enclosure": true
+    }
+   ],
+   "doors": [
+    {
+     "id": "L5_D_A",
+     "a": "v2750_6000",
+     "b": "v3650_6000",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_A_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_ABath",
+     "a": "v2000_4300",
+     "b": "v2000_5100",
+     "height": 2100,
+     "rooms": [
+      "L5_A_Foyer",
+      "L5_A_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L5_D_ABed",
+     "a": "v4800_500",
+     "b": "v4800_1400",
+     "height": 2100,
+     "rooms": [
+      "L5_A_Living",
+      "L5_A_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_B",
+     "a": "v3900_6600",
+     "b": "v3900_7500",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_B_Kitchen"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_BBath",
+     "a": "v5620_6600",
+     "b": "v5620_7400",
+     "height": 2100,
+     "rooms": [
+      "L5_B_Kitchen",
+      "L5_B_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L5_D_C",
+     "a": "v3900_13300",
+     "b": "v3900_14200",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_C_Foyer"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_CBath",
+     "a": "v5620_14800",
+     "b": "v5620_15600",
+     "height": 2100,
+     "rooms": [
+      "L5_C_Foyer",
+      "L5_C_Bath"
+     ],
+     "clear_width_mm": 800
+    },
+    {
+     "id": "L5_D_CBed",
+     "a": "v4800_19000",
+     "b": "v4800_19900",
+     "height": 2100,
+     "rooms": [
+      "L5_C_Living",
+      "L5_C_Bed"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_StairA",
+     "a": "v2600_9800",
+     "b": "v2600_10700",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_StairA"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_Elev",
+     "a": "v2600_11500",
+     "b": "v2600_12400",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_Elev"
+     ],
+     "clear_width_mm": 850
+    },
+    {
+     "id": "L5_D_StairB",
+     "a": "v2600_13300",
+     "b": "v2600_14200",
+     "height": 2100,
+     "rooms": [
+      "L5_Hall",
+      "L5_StairB"
+     ],
+     "clear_width_mm": 850
+    }
+   ],
+   "virtual": [
+    [
+     "L5_A_Foyer",
+     "L5_A_Living"
+    ],
+    [
+     "L5_A_Foyer",
+     "L5_A_Kitchen"
+    ],
+    [
+     "L5_A_Living",
+     "L5_A_Kitchen"
+    ],
+    [
+     "L5_B_Kitchen",
+     "L5_B_Living"
+    ],
+    [
+     "L5_C_Foyer",
+     "L5_C_Kitchen"
+    ],
+    [
+     "L5_C_Kitchen",
+     "L5_C_Living"
+    ]
+   ]
+  },
+  {
+   "id": "L6",
+   "z_mm": 16470,
+   "height_mm": 3050,
+   "rooms": [
+    {
+     "id": "L6_StairA",
+     "loop": [
+      "v0_6000",
+      "v2600_6000",
+      "v2600_11000",
+      "v0_11000"
+     ],
+     "exit_enclosure": true
+    },
+    {
+     "id": "L6_ElevOverrun",
+     "loop": [
+      "v0_11000",
+      "v2600_11000",
+      "v2600_13000",
+      "v0_13000"
+     ],
+     "occupiable": false
+    }
+   ],
+   "doors": [],
+   "virtual": []
+  }
+ ],
+ "stairs": [
+  {
+   "id": "STA_L1L2",
+   "rooms": [
+    "L1_StairA",
+    "L2_StairA"
+   ],
+   "entries": [
+    [
+     1300,
+     7000
+    ],
+    [
+     1300,
+     7000
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STB_L1L2",
+   "rooms": [
+    "L1_StairB",
+    "L2_StairB"
+   ],
+   "entries": [
+    [
+     1300,
+     14500
+    ],
+    [
+     1300,
+     14500
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STA_L2L3",
+   "rooms": [
+    "L2_StairA",
+    "L3_StairA"
+   ],
+   "entries": [
+    [
+     1300,
+     7000
+    ],
+    [
+     1300,
+     7000
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STB_L2L3",
+   "rooms": [
+    "L2_StairB",
+    "L3_StairB"
+   ],
+   "entries": [
+    [
+     1300,
+     14500
+    ],
+    [
+     1300,
+     14500
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STA_L3L4",
+   "rooms": [
+    "L3_StairA",
+    "L4_StairA"
+   ],
+   "entries": [
+    [
+     1300,
+     7000
+    ],
+    [
+     1300,
+     7000
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STB_L3L4",
+   "rooms": [
+    "L3_StairB",
+    "L4_StairB"
+   ],
+   "entries": [
+    [
+     1300,
+     14500
+    ],
+    [
+     1300,
+     14500
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STA_L4L5",
+   "rooms": [
+    "L4_StairA",
+    "L5_StairA"
+   ],
+   "entries": [
+    [
+     1300,
+     7000
+    ],
+    [
+     1300,
+     7000
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STB_L4L5",
+   "rooms": [
+    "L4_StairB",
+    "L5_StairB"
+   ],
+   "entries": [
+    [
+     1300,
+     14500
+    ],
+    [
+     1300,
+     14500
+    ]
+   ],
+   "clear_width_mm": 1118
+  },
+  {
+   "id": "STA_L5L6",
+   "rooms": [
+    "L5_StairA",
+    "L6_StairA"
+   ],
+   "entries": [
+    [
+     1300,
+     7000
+    ],
+    [
+     1300,
+     7000
+    ]
+   ],
+   "clear_width_mm": 1118
+  }
+ ],
+ "egress": {
+  "clearance_mm": 0
+ },
+ "code": {
+  "standard": "IBC2021",
+  "sprinklered": false,
+  "limits": {
+   "travel_ft": 200,
+   "common_path_ft": 75,
+   "min_exits_per_storey": {
+    "default": 2,
+    "L1": 1
+   },
+   "min_exit_door_clear_width_mm": 813
+  },
+  "separations": [
+   {
+    "between": [
+     "M",
+     "R-2"
+    ],
+    "fire_rating_hr": 1.0,
+    "min_stc": 50
+   }
+  ]
+ },
+ "id": "brooklyn_walkup"
+}

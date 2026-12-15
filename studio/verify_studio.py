@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / "studio"))
 from build_studio import FIXTURES, WASM, strip_custom_sections  # noqa: E402
 
 EXPECT_BETA = {"courtyard_tower": [1, 0, 0, 0], "atrium_ring": [1, 0, 1, 0], "three_storey_ring": [1, 1, 0, 0],
-               "studio": [1, 0, 0, 0], "duplex": [1, 0, 0, 0]}
+               "brooklyn_walkup": [1, 0, 0, 0], "studio": [1, 0, 0, 0], "duplex": [1, 0, 0, 0]}
 
 NODE_HARNESS = r"""
 import fs from "node:fs";
@@ -57,6 +57,7 @@ const compact = (o) => o.storeys ? { storeys: o.storeys.map((s) => ({ id: s.id, 
 const res = { imports: WebAssembly.Module.imports(mod).length, exports: WebAssembly.Module.exports(mod).map((e) => e.name), fixtures: {} };
 for (const [key, doc] of Object.entries(fixtures)) {
   const d = structuredClone(doc); d.scene = true;
+  if (d.schema === "building/1") { d.certificates = true; d.ifcx = true; }
   const [o, ms] = evaluate(d);
   const r = { ms: Math.round(ms), error: o.error || null };
   if (!o.error) {
@@ -67,6 +68,9 @@ for (const [key, doc] of Object.entries(fixtures)) {
       // slab pieces reproduce the 2LSB interface areas exactly (same BigRat strings)
       const key2 = (x) => `${x.lower}|${x.upper}|${x.area_mm2_rat.join("/")}`;
       r.slabs_exact = o.scene.slabs.every((sl, k) => JSON.stringify(sl.pieces.map(key2).sort()) === JSON.stringify(o.slabs_2lsb[k].interfaces.map(key2).sort()));
+      r.has_cont = Boolean(o.certificates && o.certificates.building_egress && o.certificates.building_egress.continuous_claims && o.certificates.building_egress.continuous_claims.length > 0);
+      r.ifcx_ok = Boolean(o.ifcx && o.ifcx.schema === "ifcx/1" && o.ifcx.data.length > 0);
+      if (key === "brooklyn_walkup") r.sep_pass = Boolean(o.separations && o.separations.pass);
     }
     if (o.scene.kind !== "boxes") {
       const [self] = evaluate({ schema: "diff/1", rev_a: compact(o), rev_b: compact(o) });
@@ -123,7 +127,7 @@ def main() -> None:
     for k in FIXTURES:
         assert fx[k] == json.loads((ROOT / "fixtures" / f"{k}.json").read_text(encoding="utf-8")), f"fixture {k} stale"
     assert not re.search(r'<(script|link)[^>]+(src|href)="https?:', html), "external resource reference"
-    print(f"OK 1: embedded wasm == target build (sha256 {meta['wasm_sha256'][:16]}, {len(wasm):,} B), 5 fixtures current, no external URLs")
+    print(f"OK 1: embedded wasm == target build (sha256 {meta['wasm_sha256'][:16]}, {len(wasm):,} B), {len(FIXTURES)} fixtures current, no external URLs")
 
     # 2. Node harness
     node = shutil.which("node")
@@ -143,12 +147,15 @@ def main() -> None:
             assert r["error"] is None, (k, r)
             assert r["beta"] == EXPECT_BETA[k], (k, r["beta"])
             if r["scene"] == "building":
-                assert set(r["egress"]) == {"0", "305"} and all(v[1] == 0 for v in r["egress"].values()), (k, r)
-                assert r["slabs_exact"] is True, k
+                exp_unreach = 1 if k == "brooklyn_walkup" else 0
+                assert set(r["egress"]) == {"0", "305"} and all(v[1] == exp_unreach for v in r["egress"].values()), (k, r)
+                assert r["slabs_exact"] is True and r["has_cont"] is True and r["ifcx_ok"] is True, (k, r)
+                if k == "brooklyn_walkup":
+                    assert r["sep_pass"] is True, (k, r)
             if r["scene"] != "boxes":
                 assert r["diff_self"] is False and r["diff_closed"] == ["LOST_EXTERIOR"], (k, r)
         ms = {k: r["ms"] for k, r in res["fixtures"].items()}
-        print(f"OK 2: Node instantiates the embedded kernel (0 imports), compiles all 5 fixtures with scene {ms} ms, diff/1 PASS/BLOCKED as expected")
+        print(f"OK 2: Node instantiates the embedded kernel (0 imports), compiles all {len(FIXTURES)} fixtures with scene+certs+ifcx {ms} ms, diff/1 PASS/BLOCKED as expected")
     else:
         print("SKIP 2: node not on PATH")
 
@@ -168,14 +175,17 @@ def main() -> None:
         else:
             p = {x["key"]: x for x in verdict["presets"]}
             print("OK 3: headless Edge self-test PASS: " + "; ".join(
-                f"{k} beta={x['beta']}" + (f" gate(closed exits)={x.get('exits_closed')}" if x.get("exits_closed") else "")
+                f"{k} beta={x['beta']}"
+                + (f" cert={x['cert']['cont']}({x['cert']['leaves']}L)" if x.get("cert") else "")
+                + (f" gate(closed exits)={x.get('exits_closed')}" if x.get("exits_closed") else "")
                 + (f" split={x['split']}" if x.get("split") else "") for k, x in p.items()))
         if args.shots:
             d = Path(args.shots)
             d.mkdir(parents=True, exist_ok=True)
             for preset, mode, extra in [("courtyard_tower", "topology", ""), ("courtyard_tower", "slabs", ""),
                                         ("three_storey_ring", "egress", "&clear=305"), ("three_storey_ring", "thermal", ""),
-                                        ("atrium_ring", "diff", ""), ("duplex", "topology", ""), ("studio", "thermal", "")]:
+                                        ("atrium_ring", "diff", ""), ("brooklyn_walkup", "ibc", ""),
+                                        ("duplex", "topology", ""), ("studio", "thermal", "")]:
                 f = d / f"{preset}_{mode}.png"
                 edge_run(edge, ["--hide-scrollbars", "--window-size=1600,1000", "--virtual-time-budget=20000",
                                 f"--screenshot={f}", f"{url}?preset={preset}&mode={mode}{extra}"])

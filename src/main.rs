@@ -14,6 +14,25 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("--ifcx") {
+        let path = args.get(2).expect("strata-l0 --ifcx FILE.json");
+        let raw = std::fs::read_to_string(path).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if doc["schema"] != "building/1" {
+            println!("{}", serde_json::json!({"error": "IFCX_REQUIRES_BUILDING_1"}));
+            std::process::exit(2);
+        }
+        doc["ifcx"] = serde_json::json!(true);
+        let s = match strata_kernel::compile(&doc, false) {
+            Ok(out) => out["ifcx"].to_string(),
+            Err(e) => serde_json::json!({"error": e}).to_string(),
+        };
+        println!("{s}");
+        if s.starts_with("{\"error\"") {
+            std::process::exit(2);
+        }
+        return;
+    }
     let arg = args.get(1).expect("strata-l0 FILE.json [--full]");
     let s = std::fs::read_to_string(arg).unwrap();
     let result = strata_kernel::run(&s, args.iter().any(|x| x == "--full"));

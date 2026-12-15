@@ -254,6 +254,25 @@ fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
     if !pre.is_empty() {
         advisory.insert("IBC_PREEXISTING_FAILURE".into());
     }
+    let sep_a = &rev_a["separations"];
+    let sep_b = &rev_b["separations"];
+    let mut sep_gate: Option<V> = None;
+    if !sep_b.is_null() {
+        let pass_b = sep_b["pass"] == json!(true);
+        let pass_a_or_absent = sep_a.is_null() || sep_a["pass"] == json!(true);
+        if !pass_b {
+            if pass_a_or_absent {
+                blocked = true;
+                codes.insert("SEPARATION_VIOLATION".into());
+                sep_gate = Some(json!({"status": "regression", "before": if sep_a.is_null() { "absent" } else { "pass" }, "after": "fail", "violations": sep_b["violations"]}));
+            } else {
+                advisory.insert("SEPARATION_PREEXISTING_FAILURE".into());
+                sep_gate = Some(json!({"status": "preexisting", "before": "fail", "after": "fail", "violations": sep_b["violations"]}));
+            }
+        } else {
+            sep_gate = Some(json!({"status": "pass", "before": if sep_a.is_null() { "absent" } else if sep_a["pass"] == json!(true) { "pass" } else { "fail" }, "after": "pass"}));
+        }
+    }
     let mut out = json!({
         "schema": "strata.diff/1",
         "building": true,
@@ -272,6 +291,9 @@ fn diff_building(rev_a: &V, rev_b: &V) -> Res<V> {
             "flips": flips,
             "preexisting_failures": pre,
         });
+    }
+    if let Some(sg) = sep_gate {
+        out["separations"] = sg;
     }
     Ok(out)
 }

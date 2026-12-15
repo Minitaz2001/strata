@@ -1,4 +1,4 @@
-# Strata architecture (L0.6)
+# Strata architecture (L0.7)
 
 Strata compiles a building description into parallel exact geometric structures (storey cell complexes, pairwise 2LSB slab partitions, level overlays, clearance visibility graphs, and canonical-line wall maps) and cross-checks them against one glued integer/rational cell complex `(B1, B2, B3)` by exact equalities (`d² = 0`, overlay area == 2LSB area == room area as `BigRat` equalities). Topology never touches floating point. Floats appear only in physical measurements, and egress distances can emit integer dual/primal certificates verified independently without trusting the kernel.
 
@@ -35,9 +35,13 @@ Strata compiles a building description into parallel exact geometric structures 
         ├──► egress       per-room exact i128 clearance visibility graphs stitched via portals + stairs
         ├──► ibc/1        (opt-in) exit-enclosure stacks, exit-access travel, block-cut common path,
         │                 exact integer remoteness, exact rational occupant load & capacity
+        ├──► separations  (opt-in) exact BigRat fire-compartment union-find & occupancy-separation
+        │                 matrix over horizontal walls and vertical 2LSB slab interfaces
         ├──► certificates (opt-in) strata.travel_certificate/1 dual potentials + primal witnesses
+        │                 + whole-room dyadic branch-and-bound continuous cover (c = 0)
+        ├──► ifcx/1       (opt-in) canonical IFC5/IFCX ECS component graph (--ifcx or "ifcx": true)
         ├──► scene        (opt-in) strata.scene/1 renderable buffers from the same exact structures
-        └──► diff         strata.diff/1 on canonical integer lines + exit-aware / IBC regression gate
+        └──► diff         strata.diff/1 on canonical integer lines + exit-aware / IBC / separation gate
 ```
 
 ## 2. Exact arithmetic and bit budgets
@@ -52,7 +56,8 @@ Strata compiles a building description into parallel exact geometric structures 
 | `offset_edge_samples` (exact offset point over `m·|n|²`, `m < 2^24`) | numerators `< 2^95` | `i128` |
 | `portal_anchors` (lattice index arithmetic, squared step lengths) | `< 2^48` | `i128` |
 | L0.6 travel certificate brackets (`scale = 2_000_000`, `d² · 10^6`) | `<= 3.2 × 10^19 < 2^65` | `u128` / JSON `u64` |
-| L0.6 IBC remoteness (`k² · sep² >= diag²`) & decimal-rational load factors | exact integer/rational | `i128` |
+| L0.7 continuous sub-grid (`S <= 16384`, `d² · 10^6`) | coords `< 2^35`, crosses `< 2^75`, `d²·10^6 < 2^93` | `i128` / `u128`, JSON `u64` |
+| L0.6/L0.7 IBC remoteness, fire-separation areas, load factors | exact integer/rational | `i128` / `BigRat` |
 | 2LSB clipped areas, overlay vertices (rational crossings), area sums | unbounded | `BigInt` / `BigRat` (`src/num.rs`) |
 | path lengths (`travel_m`) | sum of correctly rounded `sqrt` of exact integer squares | `f64` + `eps_bound_m` |
 
@@ -97,15 +102,17 @@ Between storeys `k` and `k+1`, `LevelOverlay` nodes all segments of both floor p
   - Opt-in via `"certificates": true`. Uses exact integer scale `K = 2_000_000` (`0.5 µm`).
   - Every visibility, throat, exit, and stair edge receives an exact bracket `[wl, wh]` via `isqrt_u128` (or exact IEEE-754 mantissa bit-shift for stair `length_m`) so `wl / K <= true_len <= wh / K`.
   - Exact `u128` Dijkstra over `wl` produces feasible dual potentials `p[v]` (`p[exit] = 0`, `|p[u] - p[v]| <= wl` on every edge), proving `p[v] / K <= d*(v)`.
-  - Each room's worst-point witness path sums `wh` along its edges to prove `d*(v) <= hi / K`.
-  - Verified independently by [`verify/check_certificate.py`](../verify/check_certificate.py) with strict integer/range guards and geometric re-derivation of every `[wl, wh]` bracket.
+  - Each room's worst-point witness path sums `wh` along its edges (and `node_hi`/`node_next` records certified upper bounds for every reachable graph node) to prove `d*(v) <= hi / K`.
+  - **L0.7 whole-room continuous travel (`continuous_claims[]` for `clearance_mm == 0`):** starts from each reachable room's exact CW triangulation (`T ⊆ F_0`), refines via exact dyadic longest-edge branch-and-bound on power-of-2 sub-grid `sub_scale` (`hi - lo <= 1500` units = `0.75 mm`, cap `2,048` leaves), evaluates exact scaled `i128` visibility from every leaf vertex to room graph nodes, and proves `U(T) = min_{v in T}(hi(v) + max_{u in T} seg_wh(v, u)) <= hi_cont` with exact integer `sum(area2(leaf)) == room_area2_sub`. For `clearance_mm > 0`, honestly emits `"continuous_scope": "clearance_0_only"`.
+  - Verified independently by [`verify/check_certificate.py`](../verify/check_certificate.py) (and in-browser in `Strata-Studio.html`) with strict integer/range guards, geometric re-derivation of every `[wl, wh]` bracket, visibility checks, and exact area conservation.
 
-## 7. `strata.diff/1` and the exit-aware issue gate
+## 7. Fire Separations (`strata.separations/1`), IFCX Export (`ifcx/1`), and `strata.diff/1`
 
-Walls are projected per storey onto canonical primitive integer lines `(nx, ny, offset)` and coalesced over equal-host intervals so T-junction wall splits vanish (`empty_wall_diff: true`).
-
-- **Blocks (`issue_gate_blocked = true`):** `LOST_EXTERIOR`, `HOST_CHANGED` on `exit_enclosure` walls, any IBC predicate flipping `pass -> fail/undecided`, or a room dropping below its storey's required accessible exit count (`LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`).
-- **Advisory (`issue_gate_blocked = false`):** non-enclosure `HOST_CHANGED` (interior partition moves, room splits/merges/renames), `HOP_INCREASE`, and `IBC_PREEXISTING_FAILURE`.
+- **Exact fire-separation & compartment matrix (`src/separation.rs`):** checks both horizontal shared walls and vertical `slabs_2lsb` interfaces using exact `BigRat` areas (`area_mm2_rat`), optional `fire_rating_hr` (exact decimal rational) and `stc` on `storeys[].slab_rating_hr`, `storeys[].wall_ratings[]`, and `code.separations[]`. Partitions rooms into fire compartments via union-find across unrated or sub-threshold interfaces.
+- **IFC5 / IFCX export (`src/ifcx.rs`):** deterministic `ifcx/1` ECS component graph (`bsi::ifc::class`, `bsi::ifc::prop::*`, `bsi::ifc::usd::mesh`, `strata::cell::*`, `strata::ibc::*`, `strata::separation::*`, `strata::cert::*`) via `"ifcx": true` or CLI `--ifcx <in.json>`.
+- **`strata.diff/1` issue gate (`src/lineage.rs`):** walls are projected per storey onto canonical primitive integer lines `(nx, ny, offset)` and coalesced over equal-host intervals so T-junction wall splits vanish (`empty_wall_diff: true`).
+  - **Blocks (`issue_gate_blocked = true`):** `LOST_EXTERIOR`, `HOST_CHANGED` on `exit_enclosure` walls, `SEPARATION_VIOLATION` (`pass` -> `fail`), any IBC predicate flipping `pass -> fail/undecided`, or a room dropping below its storey's required accessible exit count (`LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`).
+  - **Advisory (`issue_gate_blocked = false`):** non-enclosure `HOST_CHANGED` (interior partition moves, room splits/merges/renames), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE`, and `SEPARATION_PREEXISTING_FAILURE`.
 
 ## 8. Scene buffer (`strata.scene/1`) and WASM ABI
 
@@ -125,8 +132,8 @@ The compact IR shows a modest advantage for small models on tiny `n`, while rich
 
 | Layer | What | Where |
 |---|---|---|
-| Rust | 68 tests: kernel, L0.3, L0.4, L0.5, prism, L0.6 (`i128` fuzz vs `BigRat`, IBC, exit-aware gate, certificates) | `tests/*.rs` |
-| Independent oracle | 12 checks: Shapely 2LSB, voxel Betti, clearance paths, monotonicity, multi-portal, dense worst case, scene vs Shapely, exit-aware gate, certificates + 6 tamper rejections | `verify/oracle.py` |
-| Standalone proof checker | Zero-dep verifier of `strata.travel_certificate/1` geometric brackets, dual potentials, primal witnesses | `verify/check_certificate.py` |
+| Rust | 71 tests: kernel, L0.3, L0.4, L0.5, prism, L0.6 (`i128` fuzz vs `BigRat`, IBC, exit-aware gate, certificates), L0.7 (continuous cover, fire separations, IFCX) | `tests/*.rs` |
+| Independent oracle | 13 checks: Shapely 2LSB, voxel Betti, clearance paths, monotonicity, multi-portal, dense worst case, scene vs Shapely, exit-aware gate, discrete + continuous certificates + 9 tamper rejections, IFCX & separations | `verify/oracle.py` |
+| Standalone proof checker | Zero-dep verifier of `strata.travel_certificate/1` geometric brackets, dual potentials, primal witnesses, and whole-room continuous triangle covers | `verify/check_certificate.py` |
 | Practitioner acceptance | 16 revisions on a 5-storey, 75-room Brooklyn walk-up (7 regressions blocked, 9 non-blocking passed) | `strata-sprints/s3_ibc/brooklyn_ibc.py` |
-| Embedded kernel & UI | Staleness check, Node zero-import WASM harness, headless Edge end-to-end self-test | `studio/verify_studio.py` |
+| Embedded kernel & UI | Staleness check, Node zero-import WASM harness (6 fixtures + scene/certs/IFCX), headless Edge self-test (6 presets, 6 modes, in-browser JS cert verifier) | `studio/verify_studio.py` |

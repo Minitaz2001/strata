@@ -16,9 +16,11 @@ use crate::egress::{
     EgressRoomInput, PortalInput, Sampler, StairInput,
 };
 use crate::ibc::{decimal_rational, CodeSpec, ExitKind, ExitTag, IbcDoor, IbcInput, IbcRoom, IbcStair, Limits, RoomTags};
+use crate::ifcx::{build_ifcx, IfcxInput, IfcxStoreyInput};
 use crate::scene::{boundary_loops, f2, tris_of_poly};
+use crate::separation::{analyze_separations, parse_code_separations, parse_storey_ratings, RatingSpec, SeparationInterface};
 use crate::homology::{graph_homology, homology_json, verify_complex, Column};
-use crate::num::{cross128, gcd128, on_seg128, proper_cross128, BigRat, Pt};
+use crate::num::{cross128, gcd128, isqrt128, on_seg128, proper_cross128, BigInt, BigRat, Pt};
 use crate::slab::{compute_2lsb, pairwise_overlaps, signed_area2, validate_room_region, RoomRegion, Slab2LsbResult};
 use crate::thermal::solve_network;
 use serde_json::{json, Value as V};
@@ -274,6 +276,10 @@ struct StoreyCompiled {
     // L0.6 IBC tags (all optional; untagged documents compile byte-identically to L0.5)
     room_tags: Vec<RoomTags>,
     door_tags: Map<String, (Option<ExitTag>, Option<i64>)>,
+    // L0.7 fire separations (all optional; omitted when absent)
+    slab_rating: Option<RatingSpec>,
+    wall_ratings: Map<(String, String), RatingSpec>,
+    wall_pair_area_rat: Map<(usize, usize), BigRat>,
 }
 
 /// L0.6 room tags: exit_enclosure, occupancy, tenancy, occupiable, load_factor (m^2 per occupant)
@@ -649,11 +655,22 @@ fn compile_storey(
     let mut wall_face_map: Map<(Pt, Pt), usize> = Map::new();
     let mut walls_json = Vec::new();
     let mut wall_pair_opaque: Map<(usize, usize), f64> = Map::new();
+    let mut wall_pair_area_rat: Map<(usize, usize), BigRat> = Map::new();
     for (wi, (&(p, q), &[a, b])) in uses.iter().enumerate() {
         wall_face_map.insert((p, q), wi);
         if a > 0 && b > 0 && a != b {
             room_adj[a].insert(b);
             room_adj[b].insert(a);
+            let dx = q[0] as i128 - p[0] as i128;
+            let dy = q[1] as i128 - p[1] as i128;
+            let d2 = dx * dx + dy * dy;
+            let r = isqrt128(d2);
+            let len_rat = BigRat::from_i128(if r * r == d2 { r } else { r + 1 });
+            let h_rat = BigRat::new(BigInt::from_i128((height_um(p) + height_um(q)) as i128), BigInt::from_i128(2000));
+            let w_rat = &len_rat * &h_rat;
+            let pair = (a.min(b), a.max(b));
+            let cur = wall_pair_area_rat.entry(pair).or_insert_with(BigRat::zero);
+            *cur = &*cur + &w_rat;
         }
         let area_m2 = length_mm(p, q) * (height_um(p) + height_um(q)) as f64 / 2e9;
         let pair = (a.min(b), a.max(b));
@@ -931,6 +948,8 @@ fn compile_storey(
         });
     }
 
+    let (slab_rating, wall_ratings) = parse_storey_ratings(s, &sid, &room_ids)?;
+
     Ok(StoreyCompiled {
         id: sid,
         z_mm,
@@ -954,6 +973,9 @@ fn compile_storey(
         egress_sources,
         room_tags: tags_of,
         door_tags: door_tag_map,
+        slab_rating,
+        wall_ratings,
+        wall_pair_area_rat,
     })
 }
 
@@ -1220,6 +1242,11 @@ fn code_spec(c: &V) -> Res<Option<CodeSpec>> {
     }
     if !c.is_object() {
         return Err("BAD_CODE_BLOCK code must be an object".into());
+    }
+    for k in c.as_object().unwrap().keys() {
+        if !matches!(k.as_str(), "standard" | "sprinklered" | "limits" | "separations") {
+            return Err(format!("UNKNOWN_CODE_FIELD {k} (standard, sprinklered, limits, separations)"));
+        }
     }
     let standard = c["standard"].as_str().unwrap_or("IBC2021").to_string();
     if standard != "IBC2021" {
@@ -1821,8 +1848,10 @@ pub fn compile(doc: &V) -> Res<V> {
     };
     let mut egress_out = eg_run.json;
     egress_out["stairs_without_entries"] = json!(stairs_without_entries);
+    let sep_rules = parse_code_separations(&doc["code"]["separations"])?;
+    let sep_active = !sep_rules.is_empty() || compiled.iter().any(|sc| sc.slab_rating.is_some() || !sc.wall_ratings.is_empty());
     let code = code_spec(&doc["code"])?;
-    let (ibc_out, ibc_certs) = if code.is_some() || any_tag {
+    let (mut ibc_out, ibc_certs) = if code.is_some() || any_tag {
         let inp = IbcInput {
             storey_ids: compiled.iter().map(|sc| sc.id.clone()).collect(),
             rooms: &eg_rooms,
@@ -1836,6 +1865,68 @@ pub fn compile(doc: &V) -> Res<V> {
         (Some(ib), certs)
     } else {
         (None, Vec::new())
+    };
+    let separations_out = if sep_active {
+        let mut sep_ifaces: Vec<SeparationInterface> = Vec::new();
+        let mut storey_offset = 0usize;
+        for sc in &compiled {
+            for (&(la, lb), area_mm2) in &sc.wall_pair_area_rat {
+                let ra_id = &sc.room_ids[la - 1];
+                let rb_id = &sc.room_ids[lb - 1];
+                let pair_key = if ra_id <= rb_id { (ra_id.clone(), rb_id.clone()) } else { (rb_id.clone(), ra_id.clone()) };
+                let rating = sc.wall_ratings.get(&pair_key).cloned().unwrap_or_default();
+                sep_ifaces.push(SeparationInterface {
+                    kind: "wall",
+                    location: json!(sc.id),
+                    room_a: storey_offset + la - 1,
+                    room_b: storey_offset + lb - 1,
+                    area_mm2: area_mm2.clone(),
+                    rating,
+                });
+            }
+            storey_offset += sc.room_ids.len();
+        }
+        for (si, res) in slab_results.iter().enumerate() {
+            let slab_spec = compiled[si].slab_rating.clone().unwrap_or_default();
+            for it in &res.interfaces {
+                if it.lower == "OUT" || it.upper == "OUT" || it.area_mm2.is_zero() {
+                    continue;
+                }
+                let ra = id_to_idx(&it.lower)? - 1;
+                let rb = id_to_idx(&it.upper)? - 1;
+                sep_ifaces.push(SeparationInterface {
+                    kind: "slab_2lsb",
+                    location: json!([compiled[si].id, compiled[si + 1].id]),
+                    room_a: ra,
+                    room_b: rb,
+                    area_mm2: it.area_mm2.clone(),
+                    rating: slab_spec.clone(),
+                });
+            }
+        }
+        let room_occs: Vec<Option<String>> = compiled
+            .iter()
+            .flat_map(|sc| sc.room_tags.iter().map(|t| t.occupancy.clone()))
+            .collect();
+        let room_names: Vec<String> = global_room_ids[1..].to_vec();
+        let sep = analyze_separations(&room_names, &room_occs, &sep_ifaces, &sep_rules);
+        if let Some(ref mut ib) = ibc_out {
+            let sp = if sep["pass"] == json!(true) { "pass" } else { "fail" };
+            for s in ib["storeys"].as_array_mut().into_iter().flatten() {
+                s["predicates"]["separations"] = json!(sp);
+            }
+            if sp == "fail" {
+                ib["pass"] = json!(false);
+                if let Some(fc) = ib["failing_codes"].as_array_mut() {
+                    if !fc.contains(&json!("SEPARATION_VIOLATION")) {
+                        fc.push(json!("SEPARATION_VIOLATION"));
+                    }
+                }
+            }
+        }
+        Some(sep)
+    } else {
+        None
     };
     let certificates_out = if let Some(be) = be_cert {
         let mut cj = json!({
@@ -1887,6 +1978,59 @@ pub fn compile(doc: &V) -> Res<V> {
         .map(|i| (global_room_ids[i].clone(), json!(g_hops[i])))
         .collect();
 
+    let ifcx_out = if doc["ifcx"] == json!(true) {
+        let ifcx_storeys: Vec<IfcxStoreyInput> = compiled
+            .iter()
+            .map(|sc| IfcxStoreyInput {
+                id: &sc.id,
+                z_mm: sc.z_mm,
+                height_mm: sc.height_mm,
+                slope: sc.slope,
+                betti: &sc.homology["closed_complex"]["betti"],
+                rooms: &sc.rooms_json,
+                walls: &sc.walls_json,
+                doors: &sc.doors_json,
+                cell_polys: &sc.cell_polys,
+            })
+            .collect();
+        let ifcx_slabs: Vec<V> = slab_results
+            .iter()
+            .enumerate()
+            .map(|(si, res)| {
+                let ifaces: Vec<V> = res
+                    .interfaces
+                    .iter()
+                    .map(|it| {
+                        json!({
+                            "lower": it.lower,
+                            "upper": it.upper,
+                            "area_mm2_rat": it.area_mm2.as_dec_pair(),
+                            "area_m2": it.area_m2,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "between": [compiled[si].id, compiled[si + 1].id],
+                    "interfaces": ifaces,
+                })
+            })
+            .collect();
+        let stairs_empty = Vec::new();
+        let ifcx_stairs = egress_out["stairs"].as_array().unwrap_or(&stairs_empty);
+        let b_id = doc["id"].as_str().unwrap_or("building");
+        Some(build_ifcx(&IfcxInput {
+            building_id: b_id,
+            storeys: ifcx_storeys,
+            slabs: &ifcx_slabs,
+            stairs: ifcx_stairs,
+            ibc: ibc_out.as_ref(),
+            separations: separations_out.as_ref(),
+            certificates: certificates_out.as_ref(),
+        })?)
+    } else {
+        None
+    };
+
     let mut out = json!({
         "schema": "building/1",
         "storeys": storeys_out,
@@ -1903,11 +2047,17 @@ pub fn compile(doc: &V) -> Res<V> {
     if let Some(ib) = ibc_out {
         out["ibc"] = ib;
     }
+    if let Some(sep) = separations_out {
+        out["separations"] = sep;
+    }
     if let Some(certs) = certificates_out {
         out["certificates"] = certs;
     }
     if let Some(sc) = scene {
         out["scene"] = sc;
+    }
+    if let Some(ix) = ifcx_out {
+        out["ifcx"] = ix;
     }
     Ok(out)
 }

@@ -1,4 +1,4 @@
-# Strata Schema Reference (L0.6)
+# Strata Schema Reference (L0.7)
 
 All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers match `[A-Za-z0-9_.-]{1,64}` and cannot be `"OUT"`.
 
@@ -16,7 +16,8 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
   "code": { ... },
   "thermal": { ... },
   "scene": false,
-  "certificates": false
+  "certificates": false,
+  "ifcx": false
 }
 ```
 
@@ -31,6 +32,9 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 | `rooms[]` | `array` | Non-overlapping simple polygons; optional holes and IBC tags. |
 | `doors[]` | `array` | Openings lying strictly on a wall between `rooms[0]` and `rooms[1]` (or `"OUT"`). |
 | `virtual` | `[[string, string]]` (opt) | Pairs of adjacent rooms joined by an open-plan (no wall) boundary. |
+| `slab_rating_hr` | `number` (opt) | Default fire-resistance rating (hours, parsed as exact decimal rational `>= 0`) of the ceiling slab above this storey. |
+| `slab_stc` | `i64` (opt) | Default Sound Transmission Class (`0..=200`) of the ceiling slab above this storey. |
+| `wall_ratings[]` | `{ "rooms": [a, b], "fire_rating_hr"?: number, "stc"?: i64 }` (opt) | Per-storey fire-rating / STC overrides on shared interior walls (`a != b`). Unknown fields rejected. |
 
 ### `storeys[].rooms[]`
 
@@ -90,18 +94,22 @@ Presence of `code` OR any IBC room/door tag activates the `ibc` output block.
     "common_path_m": 22.86,
     "min_exits_per_storey": 2,
     "min_exit_door_clear_width_mm": 813
-  }
+  },
+  "separations": [
+    { "between": ["M", "R-2"], "fire_rating_hr": 1.0, "min_stc": 50 }
+  ]
 }
 ```
 
-Unknown keys inside `code` or `code.limits` are rejected (`UNKNOWN_LIMIT <key>`). Limits are user-supplied; no jurisdictional code table value is silently assumed except IBC 2021 Table 1006.3.3 minimum exits by storey occupant load (`1-500: 2`, `501-1000: 3`, `>1000: 4`) when `min_exits_per_storey` is omitted and occupant load is known.
+Unknown keys inside `code`, `code.limits`, or `code.separations[]` are rejected (`UNKNOWN_CODE_FIELD`, `UNKNOWN_LIMIT <key>`, `UNKNOWN_SEPARATION_FIELD <key>`). Limits are user-supplied; no jurisdictional code table value is silently assumed except IBC 2021 Table 1006.3.3 minimum exits by storey occupant load (`1-500: 2`, `501-1000: 3`, `>1000: 4`) when `min_exits_per_storey` is omitted and occupant load is known.
 
 ### Opt-in top-level flags
 
 - `"scene": true` — adds `scene` (`strata.scene/1`) with floor/ceiling triangles, wall quads, 2LSB slab loops, stairs, and 0/305 mm egress polylines.
-- `"certificates": true` — adds `certificates` (`strata.certificates/1`) containing `building_egress` (and `ibc_exit_access[]` when `ibc` is active), each a `strata.travel_certificate/1` proof object checkable by `verify/check_certificate.py`.
+- `"certificates": true` — adds `certificates` (`strata.certificates/1`) containing `building_egress` (and `ibc_exit_access[]` when `ibc` is active), each a `strata.travel_certificate/1` proof object (with whole-room `continuous_claims[]` for `clearance_mm == 0`) checkable by `verify/check_certificate.py`.
+- `"ifcx": true` — adds `ifcx` (`ifcx/1` ECS component graph covering building, storeys, spaces, walls, doors, 2LSB slab interfaces, and stairs); CLI `--ifcx <in.json>` outputs the `ifcx/1` document directly.
 
-Both flags leave every other output key byte-identical when omitted or `false`.
+All flags leave every other output key byte-identical when omitted or `false`.
 
 ---
 
@@ -133,7 +141,10 @@ Integer scale `scale = 2_000_000` (1 unit = `0.5 µm`).
 | `nodes[]` | `{id, room, storey, pt_2x_mm}` (coordinates doubled so portal anchors are exact integers; `null` on virtual exit). |
 | `edges[]` | `{u, v, kind: "vis"\|"throat"\|"exit"\|"stair", wl, wh, ...}` with exact brackets `wl / scale <= true_len <= wh / scale`. |
 | `potentials[]` | Non-negative integer dual potentials `p[v]` satisfying `|p[u] - p[v]| <= wl` on every edge and `p[x] == 0` for `x in exits`. |
+| `node_hi[]`, `node_next[]` | Certified primal upper bounds and acyclic next-hop tree toward `exits` (`null` for unreachable nodes; `0` / `null` on exits). |
 | `claims[]` | Per reachable room: `{room, storey, node, lo, hi, lo_m, hi_m, travel_m, witness}` with `lo <= p[node]` and witness edge upper-bound sum `<= hi`. |
+| `continuous_scope` | `"whole_room_exact_dyadic"` when `clearance_mm == 0`; `"clearance_0_only"` when `clearance_mm > 0`. |
+| `continuous_claims[]` | For `clearance_mm == 0`, per reachable room: `{room, storey, scale, sub_scale, outer_2x_mm, holes_2x_mm, room_area2_sub, lo, hi, lo_m, hi_m, converged, leaf_count, worst_pt_sub, leaves: [[a,b,c],...], vertices: [{pt_sub, lo, hi, witness_node, witness_wh},...]}` proved via exact dyadic longest-edge bisection over the entire room free space `F_0`. |
 
 Verify independently (zero third-party dependencies):
 ```powershell
@@ -142,7 +153,23 @@ python verify/check_certificate.py compiled_output.json
 
 ---
 
-## 4. Diff & Issue Gate: `diff/1` -> `strata.diff/1`
+## 4. Output: `strata.separations/1` (inside `out.separations`)
+
+Opt-in via `code.separations` or any `slab_rating_hr` / `slab_stc` / `wall_ratings`. Checks both horizontal shared walls and vertical `slabs_2lsb` interfaces using exact `BigRat` areas:
+
+- `pass`: `bool`, `compartment_count`: `int`, `compartments`: sorted room groups connected across unrated or sub-threshold interfaces.
+- `violations[]`: `{kind: "wall"|"slab_2lsb", location, rooms, occupancies, area_mm2_rat, area_m2, required_hr, actual_hr, min_stc, actual_stc, fire_violation, stc_violation}`.
+- `total_violation_area_mm2_rat`, `total_violation_area_m2`, `wall_interfaces_checked`, `slab_interfaces_checked`.
+
+---
+
+## 5. Output: `ifcx/1` (inside `out.ifcx` or via `--ifcx`)
+
+Deterministic canonical IFC5 / IFCX ECS component graph (`header`, `schemas`, `data[]` sorted by `path`, with `children` and `attributes` under `bsi::ifc::class`, `bsi::ifc::prop::*`, `bsi::ifc::usd::mesh`, `strata::cell::*`, `strata::ibc::*`, `strata::separation::*`, `strata::cert::*`).
+
+---
+
+## 6. Diff & Issue Gate: `diff/1` -> `strata.diff/1`
 
 Invoke via CLI (`strata-l0 --diff rev_a_out.json rev_b_out.json`) or `compile({"schema": "diff/1", "before": rev_a, "after": rev_b})`.
 
@@ -150,6 +177,7 @@ Invoke via CLI (`strata-l0 --diff rev_a_out.json rev_b_out.json`) or `compile({"
 - **Blocking codes (`issue_gate_blocked = true`):**
   - `LOST_EXTERIOR` — a room lost its exterior route (`hops -> null`).
   - `HOST_CHANGED` — ONLY when a wall belonging to an `exit_enclosure` room changed host. Non-enclosure partition re-hosts are reported under `advisory_codes`.
+  - `SEPARATION_VIOLATION` — fire/STC separation status regressed (`pass` or absent -> `fail`).
   - IBC regression flips (`pass -> fail` or `pass -> undecided`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
 - **Advisory codes (`issue_gate_blocked` stays `false`):**
-  - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (failure already present in `before`).
+  - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (failure already present in `before`), `SEPARATION_PREEXISTING_FAILURE`.

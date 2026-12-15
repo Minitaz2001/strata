@@ -116,6 +116,12 @@ tr.sel td { background: #18304a; }
 textarea { width: 100%; min-height: 220px; background: #0b1016; color: #cfe0ee; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 11.5px/1.45 var(--mono); resize: vertical; }
 details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 6px 0; }
 .legendline { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }
+.itools { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel2); align-items: center; }
+.itools .chip-btn { font-size: 11.5px; padding: 4px 10px; }
+.itools .sp { flex: 1; color: var(--faint); font: 11px var(--mono); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge.pass { color: var(--ok); border-color: #2c6b58; background: #0f2a23; }
+.badge.fail { color: var(--bad); border-color: #7a2a33; background: #2a1215; }
+.badge.na { color: var(--muted); border-color: var(--line2); }
 @media (max-width: 900px) {
   body { overflow: auto; }
   main { display: flex; flex-direction: column; }
@@ -131,7 +137,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="mark"></span><b>Strata Studio</b><span class="tag">L0.5 &middot; exact kernel in WASM &middot; offline</span></div>
+  <div class="brand"><span class="mark"></span><b>Strata Studio</b><span class="tag">L0.7 &middot; exact kernel in WASM &middot; offline</span></div>
   <nav id="presets" class="presets" aria-label="Presets"></nav>
   <div id="kstat" class="kstat"></div>
 </header>
@@ -151,6 +157,12 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin:
     </div>
   </section>
   <aside class="inspector" aria-label="Inspector">
+    <div class="itools">
+      <button class="chip-btn" id="loadjson">Load JSON&hellip;</button>
+      <button class="chip-btn" id="expifcx">Export IFCX</button>
+      <input type="file" id="filein" accept=".json,application/json" hidden>
+      <span class="sp" id="filelabel">preset</span>
+    </div>
     <div id="strip" class="strip"></div>
     <div id="panel"></div>
   </aside>
@@ -169,10 +181,11 @@ const PRESETS = [
   { key: "courtyard_tower", t: "Courtyard Tower", s: "3 storeys · β=[1,0,0,0]", beta: [1, 0, 0, 0] },
   { key: "atrium_ring", t: "Atrium Ring", s: "enclosed void · β₂=1", beta: [1, 0, 1, 0] },
   { key: "three_storey_ring", t: "3-Storey Ring", s: "global loop · β₁=1", beta: [1, 1, 0, 0] },
+  { key: "brooklyn_walkup", t: "Brooklyn Walk-Up", s: "6 storeys · 75 rooms · IBC", beta: [1, 0, 0, 0] },
   { key: "studio", t: "Split Studio", s: "prism/1 · diagonal wall", beta: [1, 0, 0, 0] },
   { key: "duplex", t: "Pilot Duplex", s: "20 rooms · 2 apartments", beta: [1, 0, 0, 0] },
 ];
-const MODES = [["topology", "Topology & Homology"], ["slabs", "2LSB Slabs"], ["egress", "Egress 0 vs 305 mm"], ["thermal", "Thermal"], ["diff", "Live Diff & Issue Gate"]];
+const MODES = [["topology", "Topology & Homology"], ["slabs", "2LSB Slabs"], ["egress", "Egress 0 vs 305 mm"], ["thermal", "Thermal"], ["diff", "Live Diff & Issue Gate"], ["ibc", "IBC Code & Certificates"]];
 const TINT = ["#4fb3a9", "#d9a55b", "#a48be0", "#7fb069", "#e07a8b", "#6fa8dc"];
 const COMP = ["#4fb3a9", "#e07a8b", "#d9a55b", "#a48be0", "#7fb069", "#6fa8dc"];
 
@@ -193,7 +206,9 @@ function evaluate(doc) {
   const n = K.evaluate(b.length, 0);
   const ms = performance.now() - t0;
   const o = K.output();
-  return { out: JSON.parse(dec.decode(new Uint8Array(K.memory.buffer, o, n))), ms };
+  const raw = dec.decode(new Uint8Array(K.memory.buffer, o, n));
+  const safeRaw = raw.replace(/"room_area2_sub":(\d+)/g, '"room_area2_sub_str":"$1","room_area2_sub":$1');
+  return { out: JSON.parse(safeRaw), ms };
 }
 
 // ------------------------------------------------------------------ state
@@ -218,23 +233,28 @@ function withClosed(doc, closed) {
   return d;
 }
 function compact(out, kind) {
-  if (kind === "building") return { storeys: out.storeys.map((s) => ({ id: s.id, walls: s.walls, rooms: s.rooms, doors: s.doors })), building_hops: out.building_hops };
+  if (kind === "building") return { storeys: out.storeys.map((s) => ({ id: s.id, walls: s.walls, rooms: s.rooms, doors: s.doors })), building_hops: out.building_hops, ibc: out.ibc || null, separations: out.separations || null };
   if (kind === "prism") return { walls: out.walls, rooms: out.rooms, doors: out.doors };
   return null;
 }
 
-function loadPreset(key) {
-  S.key = key; S.base = clone(FIX[key]); S.edited = clone(S.base); S.closed = new Set(); S.sel = null; S.hover = null;
+function loadDoc(key, doc, label) {
+  S.key = key; S.base = clone(doc); S.edited = clone(S.base); S.closed = new Set(); S.sel = null; S.hover = null;
   S.kind = kindOf(S.base);
+  $("#filelabel").textContent = label || key;
   S.baseOut = evaluate(S.base).out;
   S.out = null;
   recompute();
   fitView("axon");
   renderChrome();
 }
+function loadPreset(key) {
+  loadDoc(key, FIX[key], key);
+}
 function recompute() {
   const doc = withClosed(S.edited, S.closed);
   doc.scene = true;
+  if (S.kind === "building") doc.certificates = true;
   const r = evaluate(doc);
   if (r.out.error) S.err = r.out.error;
   else { S.err = null; S.out = r.out; S.ms = r.ms; S.cache = null; }
@@ -634,7 +654,7 @@ function draw() {
   drawGround();
   const kind = S.out.scene.kind;
   if (kind === "boxes") drawBoxes(); else drawBuilding();
-  if (S.mode === "egress" && kind === "building") drawEgress();
+  if ((S.mode === "egress" || S.mode === "ibc") && kind === "building") drawEgress();
   if (S.mode === "topology") drawGraph();
   drawLabels();
 }
@@ -756,6 +776,49 @@ function renderPanel() {
     html += `<h3>Scenarios</h3><div class="btnrow">${scenarios().map((s, i) => `<button class="chip-btn" data-scn="${i}">${esc(s.t)}</button>`).join("")}<button class="chip-btn" data-scn="reset">Reset to preset</button></div>
       <h3>Doors · click to close or reopen</h3>${doorsHTML()}
       <details><summary>Edit source JSON (applied through the WASM kernel)</summary><textarea id="json" spellcheck="false">${esc(JSON.stringify(S.edited, null, 1))}</textarea><div class="btnrow"><button class="chip-btn" id="apply">Apply</button><span id="jsonerr" class="note"></span></div></details>`;
+  } else if (m === "ibc") {
+    if (S.kind !== "building") {
+      html += `<div class="card"><p>IBC Chapter 10 checks and travel certificates apply to <code>building/1</code> models.</p></div>`;
+    } else {
+      const cert = o.certificates && o.certificates.building_egress;
+      const cv = cert ? verifyCertJS(cert) : { ok: false, errors: ["no certificate emitted"] };
+      html += `<div class="gatecard ${cv.ok ? "ok" : "bad"}"><div class="big">${cv.ok ? "CERTIFIED ✓" : "UNVERIFIED ✗"}</div>
+        <div class="sub">${cv.ok ? `JS verifier checked ${cv.claims} claims, ${cv.cont} continuous covers (${cv.leaves} leaves), ${cv.edges} edges` : esc(cv.errors.slice(0, 2).join("; "))}</div></div>`;
+      if (o.ibc) {
+        const ib = o.ibc;
+        html += `<h3>IBC 2021 Chapter 10 (${esc(ib.standard)} · ${ib.sprinklered ? "sprinklered" : "unsprinklered"})</h3>
+          <div class="card"><div class="kv"><span class="k">overall compliance</span><span class="v"><span class="badge ${ib.pass ? "pass" : "fail"}">${ib.pass ? "PASS" : "FAIL: " + ib.failing_codes.join(", ")}</span></span>
+          <span class="k">exit enclosures</span><span class="v">${ib.exit_enclosures.length ? esc(ib.exit_enclosures.join(", ")) : "none"}</span></div></div>
+          <table><tr><th>storey</th><th>exits</th><th>rem</th><th>cp</th><th>trav</th><th>cap</th>${o.separations ? "<th>sep</th>" : ""}<th class="n">load</th></tr>
+          ${ib.storeys.map((s) => {
+            const p = s.predicates;
+            const bdg = (v) => `<span class="badge ${v === "pass" ? "pass" : v === "fail" || v === "undecided" ? "fail" : "na"}">${esc(v)}</span>`;
+            return `<tr><td><b>${esc(s.storey)}</b></td><td>${s.exit_count}/${s.required_exits ?? "—"} ${bdg(p.exits)}</td><td>${bdg(p.remoteness)}</td><td>${bdg(p.common_path)}</td><td>${bdg(p.travel)}</td><td>${bdg(p.capacity)}</td>${o.separations ? `<td>${bdg(p.separations || "na")}</td>` : ""}<td class="n">${s.occupant_load ?? "—"}</td></tr>`;
+          }).join("")}</table>`;
+      } else {
+        html += `<div class="card"><p>No <code>code</code> block or IBC tags in this model. Select <b>Brooklyn Walk-Up</b> or load a tagged <code>building/1</code> JSON to evaluate Chapter 10 &amp; fire separations.</p></div>`;
+      }
+      if (o.separations) {
+        const sp = o.separations;
+        html += `<h3>Fire Separations &amp; Compartments</h3><div class="card"><div class="kv">
+          <span class="k">status</span><span class="v"><span class="badge ${sp.pass ? "pass" : "fail"}">${sp.pass ? "PASS" : "VIOLATION"}</span></span>
+          <span class="k">compartments / rules</span><span class="v">${sp.compartment_count} / ${sp.rules_count}</span>
+          <span class="k">checked walls / 2LSB slabs</span><span class="v">${sp.wall_interfaces_checked} / ${sp.slab_interfaces_checked}</span>
+          <span class="k">violation area</span><span class="v">${f2(sp.total_violation_area_m2, 3)} m²</span></div></div>`;
+        if (sp.violations.length) {
+          html += `<table><tr><th>kind</th><th>rooms</th><th class="n">m²</th><th class="n">hr</th></tr>
+            ${sp.violations.map((v) => `<tr><td>${esc(v.kind)}</td><td>${esc(v.rooms.join(" ↔ "))}</td><td class="n">${f2(v.area_m2, 2)}</td><td class="n">${v.actual_hr ?? 0}/${v.required_hr ?? "—"}</td></tr>`).join("")}</table>`;
+        }
+      }
+      if (cert && cert.continuous_claims && cert.continuous_claims.length) {
+        html += `<h3>Whole-room continuous travel bounds (${cert.continuous_claims.length} rooms)</h3>
+          <table><tr><th>room</th><th class="n">[lo, hi] m</th><th class="n">gap mm</th><th class="n">leaves</th></tr>
+          ${cert.continuous_claims.map((c) => {
+            const gapMm = ((c.hi - c.lo) * 1000 / c.scale).toFixed(2);
+            return `<tr class="pick ${S.sel === c.room ? "sel" : ""}" data-room="${esc(c.room)}"><td>${esc(c.room)}</td><td class="n">[${f2(c.lo_m, 4)}, ${f2(c.hi_m, 4)}]</td><td class="n">${gapMm}</td><td class="n">${c.leaf_count}${c.converged ? "" : "*"}</td></tr>`;
+          }).join("")}</table>`;
+      }
+    }
   }
   panel.innerHTML = html;
 }
@@ -823,7 +886,7 @@ function renderLegend() {
     ? `${S.out.scene.storeys.map((s, k) => `<span class="legendline"><span class="sw" style="background:${TINT[k % TINT.length]}"></span>${esc(s.id)}</span>`).join("")}<div class="row"><span class="sw line" style="background:#e8f4ff"></span>door link <span class="sw line" style="background:#9fd0ff"></span>open plan <span class="sw line" style="background:#f2b84b"></span>stair <span class="sw line" style="background:#4fd1a5"></span>exit</div>`
     : `<div class="row">rooms tinted by circulation component (β₀ rooms only = ${homologyOf().circ.rooms_only.beta0})</div><div class="row"><span class="sw line" style="background:#e8f4ff"></span>door link <span class="sw line" style="background:#9fd0ff"></span>open plan <span class="sw line" style="background:#4fd1a5"></span>exit</div>`;
   if (m === "slabs") h = `<div class="row"><span class="sw" style="background:#e9c46a"></span>lower room → OUT (exposed roof)</div><div class="row"><span class="sw" style="background:#e76f51"></span>OUT → upper room (overhang)</div><div class="row"><span class="sw" style="background:hsl(200,55%,62%)"></span>room ↔ room slab piece</div>`;
-  if (m === "egress") h = `<div class="row"><span class="sw line" style="background:#7cc4ff"></span>0 mm path <span class="sw line" style="background:#ff9f5a;margin-left:8px"></span>305 mm path</div><div class="row">thick = worst room (or selected) · dashed = stair · <span class="sw" style="background:#4fd1a5"></span>exit</div>`;
+  if (m === "egress" || m === "ibc") h = `<div class="row"><span class="sw line" style="background:#7cc4ff"></span>0 mm path <span class="sw line" style="background:#ff9f5a;margin-left:8px"></span>305 mm path</div><div class="row">thick = worst room (or selected) · dashed = stair · <span class="sw" style="background:#4fd1a5"></span>exit</div>`;
   if (m === "thermal") { const [lo, hi] = tempRange(); h = `<div class="row"><span class="mono">${f2(lo, 1)}°</span><span class="ramp"></span><span class="mono">${f2(hi, 1)}°C</span></div>`; }
   if (m === "diff") h = `<div class="row"><span class="sw" style="background:rgba(255,107,107,.7)"></span>lost exterior <span class="sw" style="background:rgba(242,184,75,.6);margin-left:8px"></span>longer route <span class="sw" style="background:#ff6b6b;margin-left:8px"></span>closed door</div>`;
   $("#legend").innerHTML = h;
@@ -857,7 +920,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.target.tagName === "TEXTAREA" || ev.target.tagName === "INPUT") return;
   const d = ev.target.closest && ev.target.closest("[data-door]");
   if (d && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); d.click(); return; }
-  const i = "12345".indexOf(ev.key);
+  const i = "123456".indexOf(ev.key);
   if (i >= 0) { S.mode = MODES[i][0]; renderAll(); }
   if (ev.key === "c") { S.clear = S.clear === "0" ? "305" : "0"; renderAll(); }
 });
@@ -891,6 +954,139 @@ cv.addEventListener("wheel", (ev) => { ev.preventDefault(); S.zoom = Math.max(0.
 cv.addEventListener("dblclick", () => fitView("fit"));
 window.addEventListener("resize", resize);
 
+function isqrtBig(n) {
+  if (n < 2n) return n;
+  let x = 1n << BigInt((n.toString(2).length + 1) >> 1);
+  while (true) {
+    const y = (x + n / x) >> 1n;
+    if (y >= x) return x;
+    x = y;
+  }
+}
+function segBracketJS(a, b, scale, subScale) {
+  const k = BigInt(Math.floor(scale / 2000));
+  const dx = BigInt(a[0]) - BigInt(b[0]), dy = BigInt(a[1]) - BigInt(b[1]);
+  const m = (dx * dx + dy * dy) * k * k;
+  const r = isqrtBig(m), s = BigInt(subScale);
+  const q = r / s, qs = q * s;
+  return [Number(q), Number(qs * qs === m ? q : q + 1n)];
+}
+function verifyCertJS(cert) {
+  const errs = [];
+  if (!cert || cert.schema !== "strata.travel_certificate/1") return { ok: false, errors: ["bad schema"] };
+  const scale = cert.scale, n = cert.node_count, pots = cert.potentials, exits = cert.exits, edges = cert.edges, claims = cert.claims;
+  if (!Number.isInteger(scale) || scale <= 0 || scale % 2000 !== 0) errs.push("bad scale");
+  if (!Array.isArray(pots) || pots.length !== n || !Array.isArray(exits) || !exits.length) errs.push("bad pots/exits");
+  const exitSet = new Set(exits);
+  for (const x of exits) if (pots[x] !== 0) errs.push(`exit ${x} pot != 0`);
+  const pts = cert.nodes.map((nd) => nd.pt_2x_mm);
+  const bestWh = new Map();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i], { u, v, wl, wh, kind } = e;
+    if (wl < 0 || wl > wh) errs.push(`edge ${i} bad bracket`);
+    if (kind === "vis") {
+      const [r, h] = segBracketJS(pts[u], pts[v], scale, 1);
+      if (wl > r || wh < h) errs.push(`edge ${i} vis bracket`);
+    } else if (kind === "throat") {
+      const [r1, h1] = segBracketJS(pts[u], e.anchor_2x_mm, scale, 1);
+      const [r2, h2] = segBracketJS(e.anchor_2x_mm, pts[v], scale, 1);
+      if (wl > r1 + r2 || wh < h1 + h2) errs.push(`edge ${i} throat bracket`);
+    } else if (kind === "exit") {
+      const g = exitSet.has(u) ? pts[v] : pts[u];
+      const [r, h] = segBracketJS(g, e.anchor_2x_mm, scale, 1);
+      if (wl > r || wh < h) errs.push(`edge ${i} exit bracket`);
+    } else if (kind === "stair") {
+      const ex = e.length_m * scale;
+      if (wl > Math.floor(ex) + 1 || wh < Math.ceil(ex) - 1) errs.push(`edge ${i} stair bracket`);
+    }
+    if (pots[v] > pots[u] + wl || pots[u] > pots[v] + wl) errs.push(`dual violation edge ${i}`);
+    for (const k of [`${u}:${v}`, `${v}:${u}`]) if (!bestWh.has(k) || wh < bestWh.get(k)) bestWh.set(k, wh);
+  }
+  for (let i = 0; i < claims.length; i++) {
+    const c = claims[i];
+    if (c.lo > c.hi || c.lo > pots[c.node]) errs.push(`claim ${i} lo > pot`);
+    let tot = 0;
+    for (let j = 0; j + 1 < c.witness.length; j++) {
+      const k = `${c.witness[j]}:${c.witness[j + 1]}`;
+      if (!bestWh.has(k)) { errs.push(`claim ${i} missing edge`); break; }
+      tot += bestWh.get(k);
+    }
+    if (tot > c.hi) errs.push(`claim ${i} witness > hi`);
+  }
+  let totalLeaves = 0;
+  const cclaims = cert.continuous_claims || [];
+  if (cert.clearance_mm === 0) {
+    if (cert.continuous_scope !== "whole_room_exact_dyadic") errs.push("bad continuous_scope");
+    const nhi = cert.node_hi || [], nnxt = cert.node_next || [];
+    for (let u = 0; u < n; u++) {
+      if (nhi[u] == null || exitSet.has(u)) continue;
+      const nx = nnxt[u], w = bestWh.get(`${u}:${nx}`);
+      if (w == null || nhi[nx] == null || nhi[u] < w + nhi[nx]) errs.push(`node_hi violation ${u}`);
+    }
+    for (const cc of cclaims) {
+      const vs = cc.vertices, lfs = cc.leaves, s = cc.sub_scale;
+      let maxVLo = 0;
+      for (const v of vs) {
+        if (v.lo > v.hi || nhi[v.witness_node] == null) { errs.push(`cont vertex ${cc.room}`); break; }
+        const wnPt = pts[v.witness_node].map((x) => x * s);
+        const [, sh] = segBracketJS(v.pt_sub, wnPt, scale, s);
+        if (v.witness_wh < sh || v.hi < nhi[v.witness_node] + v.witness_wh) errs.push(`cont witness ${cc.room}`);
+        if (v.lo > maxVLo) maxVLo = v.lo;
+      }
+      if (cc.lo > maxVLo) errs.push(`cont lo > max v.lo ${cc.room}`);
+      let areaSum = 0n;
+      for (const lf of lfs) {
+        const p0 = vs[lf[0]].pt_sub, p1 = vs[lf[1]].pt_sub, p2 = vs[lf[2]].pt_sub;
+        const a2 = (BigInt(p1[0]) - BigInt(p0[0])) * (BigInt(p2[1]) - BigInt(p0[1])) - (BigInt(p1[1]) - BigInt(p0[1])) * (BigInt(p2[0]) - BigInt(p0[0]));
+        if (a2 <= 0n) { errs.push(`non-CCW leaf ${cc.room}`); break; }
+        areaSum += a2;
+        const tri = [p0, p1, p2];
+        let uTri = Infinity;
+        for (let i = 0; i < 3; i++) {
+          let mSeg = 0;
+          for (let j = 0; j < 3; j++) if (i !== j) mSeg = Math.max(mSeg, segBracketJS(tri[i], tri[j], scale, s)[1]);
+          uTri = Math.min(uTri, vs[lf[i]].hi + mSeg);
+        }
+        if (uTri > cc.hi) { errs.push(`leaf U(T) > hi ${cc.room}`); break; }
+      }
+      const expArea = BigInt(cc.room_area2_sub_str != null ? cc.room_area2_sub_str : cc.room_area2_sub);
+      if (areaSum !== expArea) errs.push(`cont area mismatch ${cc.room}`);
+      totalLeaves += lfs.length;
+    }
+  }
+  return { ok: errs.length === 0, claims: claims.length, cont: cclaims.length, leaves: totalLeaves, edges: edges.length, errors: errs };
+}
+function exportIfcxData() {
+  const doc = withClosed(S.edited, S.closed);
+  doc.ifcx = true;
+  if (S.kind === "building") doc.certificates = true;
+  return evaluate(doc).out;
+}
+$("#loadjson").addEventListener("click", () => $("#filein").click());
+$("#filein").addEventListener("change", async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  try {
+    const doc = JSON.parse(await f.text());
+    loadDoc("custom", doc, f.name);
+  } catch (e) {
+    S.err = "Load JSON failed: " + e.message;
+    renderAll();
+  }
+  ev.target.value = "";
+});
+$("#expifcx").addEventListener("click", () => {
+  if (S.kind !== "building") { S.err = "IFCX export requires a building/1 model"; renderAll(); return; }
+  const res = exportIfcxData();
+  if (res.error) { S.err = res.error; renderAll(); return; }
+  const blob = new Blob([JSON.stringify(res.ifcx, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(S.edited && S.edited.id) || S.key || "strata"}_ifcx.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
 // ------------------------------------------------------------------ self-test (?selftest=1)
 function selftest() {
   const res = { ok: true, presets: [], wasm_sha256: META.wasm_sha256 };
@@ -904,8 +1100,19 @@ function selftest() {
       r.beta = homologyOf().cc.betti;
       if (JSON.stringify(r.beta) !== JSON.stringify(p.beta)) fail(`${p.key} beta ${r.beta}`);
       if (S.kind === "building") {
-        for (const c of ["0", "305"]) if (!S.out.scene.egress[c] || S.out.scene.egress[c].unreachable_rooms.length) fail(`${p.key} egress ${c}`);
+        const expUnreach = p.key === "brooklyn_walkup" ? 1 : 0;
+        for (const c of ["0", "305"]) if (!S.out.scene.egress[c] || S.out.scene.egress[c].unreachable_rooms.length !== expUnreach) fail(`${p.key} egress ${c}`);
         r.max_travel = [S.out.scene.egress["0"].max_building_travel_m, S.out.scene.egress["305"].max_building_travel_m];
+        const cv = verifyCertJS(S.out.certificates && S.out.certificates.building_egress);
+        r.cert = { ok: cv.ok, claims: cv.claims, cont: cv.cont, leaves: cv.leaves };
+        if (!cv.ok || cv.cont === 0 || cv.leaves === 0) fail(`${p.key} JS cert verify: ${cv.errors.join(",")}`);
+        const ix = exportIfcxData();
+        if (!ix.ifcx || ix.ifcx.schema !== "ifcx/1") fail(`${p.key} IFCX export failed`);
+        r.ifcx_nodes = ix.ifcx.data.length;
+        if (p.key === "brooklyn_walkup") {
+          r.sep_pass = S.out.separations && S.out.separations.pass;
+          if (!S.out.ibc || !r.sep_pass) fail("brooklyn_walkup missing ibc or failed separations");
+        }
       }
       for (const [m] of MODES) { S.mode = m; for (const c of ["0", "305"]) { S.clear = c; renderAll(); } }
       S.mode = "topology";

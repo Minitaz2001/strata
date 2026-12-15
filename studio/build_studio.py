@@ -3,7 +3,7 @@
     python studio/build_studio.py              # cargo build --release --lib --target wasm32-unknown-unknown, then embed
     python studio/build_studio.py --no-cargo   # embed the existing target/ wasm as-is
 
-The page embeds the release wasm32 kernel (custom sections stripped, base64) and the five fixtures. Output is a
+The page embeds the release wasm32 kernel (custom sections stripped, base64) and the six fixtures. Output is a
 pure function of studio/template.html, the stripped wasm and fixtures/*.json, so rebuilding with unchanged
 inputs reproduces the file byte for byte (no timestamps).
 """
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "studio" / "template.html"
 OUT = ROOT / "studio" / "Strata-Studio.html"
 WASM = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "strata_kernel.wasm"
-FIXTURES = ["courtyard_tower", "atrium_ring", "three_storey_ring", "studio", "duplex"]
+FIXTURES = ["courtyard_tower", "atrium_ring", "three_storey_ring", "brooklyn_walkup", "studio", "duplex"]
 
 
 def cargo_env() -> dict:
@@ -94,7 +94,7 @@ def build(no_cargo: bool = False) -> dict:
     wasm = strip_custom_sections(WASM.read_bytes())
     version = re.search(r'version\s*=\s*"([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8")).group(1)
     meta = {
-        "kernel": f"strata-l0 {version} (L0.6)",
+        "kernel": f"strata-l0 {version} (L0.7)",
         "wasm_bytes": len(wasm),
         "wasm_sha256": hashlib.sha256(wasm).hexdigest(),
         "src_sha256": src_digest(),
