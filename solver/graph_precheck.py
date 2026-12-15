@@ -25,6 +25,25 @@ def precheck(brief: dict, required_exits: int = 2) -> list[dict]:
     exits = sorted(exit_rooms)
     enc = {k for k, r in rooms.items() if r.get("exit_enclosure") or r.get("exit_passageway")}
     problems: list[dict] = []
+    # the program against the lot: if every room at its largest still leaves space, that space must end up as leftover
+    # (filler) however the plan is drawn; say so before solving instead of drawing junk rooms (S7)
+    if brief.get("lot"):
+        x0, y0, x1, y1 = brief["lot"]
+        lot = (x1 - x0) * (y1 - y0) / 1e6
+        top = 0.0
+        for r in brief["rooms"]:
+            if r.get("filler"):
+                continue
+            if r.get("fixed"):
+                fx0, fy0, fx1, fy1 = r["fixed"]
+                top += (fx1 - fx0) * (fy1 - fy0) / 1e6
+            elif r.get("area_ceiling_m2") or r.get("area_m2"):
+                top += r.get("area_ceiling_m2") or r["area_m2"][1]
+            else:
+                top = float("inf")
+        if top < lot - 0.5:
+            problems.append({"code": "PROGRAM_UNDER_LOT", "severity": "warning", "rooms": [],
+                             "message": f"the rooms at their largest cover {top:.1f} of {lot:.1f} m2: at least {lot - top:.1f} m2 will be leftover (raise some area_m2 maxima or add rooms)"})
     if len(exits) < required_exits:
         problems.append({"code": "TOO_FEW_EXITS", "rooms": exits,
                          "message": f"the floor has {len(exits)} exit(s) and needs {required_exits} (1006.3.3) unless it qualifies as a single-exit story (1006.3.4)"})

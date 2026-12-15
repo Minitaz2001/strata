@@ -4,7 +4,8 @@
 
 loop_A: infeasible as written; the loop must relax (zones / widths toward floors / the bedrooms' east option) and
         never touch a locked requirement or cross a floor.
-loop_T: feasible but over a synthetic 16 m travel limit; the loop must add at least one `necessary` travel cut.
+loop_T: feasible but over a synthetic 16 m travel limit; the loop must add at least one `model` travel cut (the
+kernel's own rule, S7) and never a heuristic tightening; the independent travel oracle must agree with the kernel.
 Traces land in solver/out/e2e_loop_A and solver/out/e2e_loop_T (trace.md / trace.json).
 """
 import argparse
@@ -46,7 +47,11 @@ def main(argv):
     trA, actsA = run("loop_A", a.time, a.iters)
     assert any(x["op"] == "set" and x["field"] == "light" for x in actsA), "loop_A should end up taking a light option"
     trT, actsT = run("loop_T", a.time, a.iters)
-    assert any(x["op"] == "add_cut" and x["cut"]["basis"] == "necessary" for x in actsT), "loop_T should add a necessary cut"
+    assert any(x["op"] == "add_cut" and x["cut"]["basis"] == "model" for x in actsT), "loop_T should add a model cut"
+    assert not any(x["op"] == "tighten_cut" for x in actsT), "loop_T needed a heuristic tightening"
+    for tr_ in (trA, trT):
+        oc = tr_["iterations"][-1].get("oracle") or {}
+        assert oc.get("max_diff_mm", 1e9) < 1.0, oc
     print("e2e ok")
     return 0
 

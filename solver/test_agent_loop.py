@@ -74,7 +74,7 @@ def test_kernel_travel_failure_becomes_a_necessary_cut_then_a_heuristic_tighteni
     ops, stops = al.kernel_feedback(BRIEF, out, {})
     assert stops == [] and ops[0]["op"] == "add_cut"
     c = ops[0]["cut"]
-    assert c == {"room": "BED", "kind": "travel", "max_mm": 16000.0, "exits": ["S2"], "basis": "necessary"}, c
+    assert c == {"room": "BED", "kind": "travel", "max_mm": 16000.0, "exits": ["S2"], "basis": "model"}, c
     b = al.apply(BRIEF, ops)
     ops2, _ = al.kernel_feedback(b, out, {})
     assert ops2[0]["op"] == "tighten_cut" and ops2[0]["value"] == round(16000 * 16 / 19)

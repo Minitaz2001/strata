@@ -155,7 +155,9 @@ def kernel_feedback(brief: dict, out: dict, history: dict) -> tuple[list[dict], 
             cuts = brief.get("cuts", [])
             ix = next((i for i, c in enumerate(cuts) if c["room"] == rid and c["kind"] == "travel"), None)
             if ix is None:
-                ops.append({"op": "add_cut", "cut": {"room": rid, "kind": "travel", "max_mm": lim_pass, "exits": exits, "basis": "necessary"},
+                # S7: the kernel's own anchored-travel rule as a constraint (basis "model": sufficient for the kernel's
+                # travel predicate on rectangular rooms; necessary straight-line bounds ride along)
+                ops.append({"op": "add_cut", "cut": {"room": rid, "kind": "travel", "max_mm": lim_pass, "exits": exits, "basis": "model"},
                             "because": f"{rid} travel {rr.get('exit_access_travel_m')} m vs pass limit {lim_pass / 1000:.2f} m ({rr['travel']})"})
             else:
                 # the straight-line bound held and travel still failed: tighten by the detour the kernel measured
@@ -168,6 +170,41 @@ def kernel_feedback(brief: dict, out: dict, history: dict) -> tuple[list[dict], 
             if v in ("fail", "undecided") and p != "travel":
                 stops.append(f"{s['storey']} {p} {v}: not a geometric distance the loop can cut; revise the brief (topology, exits, widths, load)")
     return ops, stops
+
+
+def oracle_check(doc: dict, out: dict) -> dict:
+    """Independent travel (solver/travel_oracle.py, written apart from the kernel) for every room the kernel reports,
+    from the plan alone; returns the largest |oracle - kernel| in mm. Valid for rectangular rooms at zero clearance."""
+    from travel_oracle import anchored_travel
+
+    V = doc["vertices"]
+    st = doc["storeys"][0]
+    loops = {r["id"]: [tuple(V[v]) for v in r["loop"]] for r in st["rooms"]}
+    rect = {k: (min(x for x, _ in v), min(y for _, y in v), max(x for x, _ in v), max(y for _, y in v)) for k, v in loops.items()}
+    links = [(d["rooms"][0], d["rooms"][1], tuple(V[d["a"]]), tuple(V[d["b"]]), False) for d in st["doors"]]
+    for a, b in st.get("virtual", []):
+        A, B = rect[a], rect[b]
+        if A[2] == B[0] or A[0] == B[2]:
+            x = A[2] if A[2] == B[0] else A[0]
+            links.append((a, b, (x, max(A[1], B[1])), (x, min(A[3], B[3])), True))
+        else:
+            y = A[3] if A[3] == B[1] else A[1]
+            links.append((a, b, (max(A[0], B[0]), y), (min(A[2], B[2]), y), True))
+    enc = {r["id"] for r in st["rooms"] if r.get("exit_enclosure") or r.get("exit_passageway")}
+    ten = {r["id"]: r.get("tenancy") for r in st["rooms"]}
+    worst, rows = 0.0, {}
+    for rr in (out.get("ibc") or {}).get("rooms", []):
+        if rr.get("exit_access_travel_m") is None:
+            continue
+        # the kernel's tenancy rule (IBC 1016.2): only the room's own tenancy and untagged rooms are walkable
+        t0 = ten.get(rr["room"])
+        okr = lambda r: r == "OUT" or r in enc or ten.get(r) in (None, t0)
+        mine = [lk for lk in links if okr(lk[0]) and okr(lk[1])]
+        t = anchored_travel(mine, enc, rr["room"], loops[rr["room"]])
+        diff = abs(t - rr["exit_access_travel_m"] * 1000)
+        rows[rr["room"]] = round(diff, 3)
+        worst = max(worst, diff)
+    return {"max_diff_mm": round(worst, 3), "rooms": rows}
 
 
 def digest(brief: dict) -> str:
@@ -226,6 +263,8 @@ def loop(brief: dict, out_dir: Path, iters: int, seconds: float, reviser) -> dic
 
             ok, logs = check_certificate.verify_document(cert, raw_input={**res["doc"], "certificates": True})
             rec["certified"] = {"verified": ok, "log": logs}
+            rec["oracle"] = oracle_check(res["doc"], out)
+            rec["absorbed"] = res.get("absorbed", [])
             trace["iterations"].append(rec)
             trace["result"] = "PASS, certified" if ok else "PASS, certificate REJECTED"
             (out_dir / "final.building.json").write_text(json.dumps(res["doc"], indent=1), encoding="utf-8")
@@ -268,11 +307,15 @@ def render(trace: dict) -> str:
         for a in r.get("actions", []):
             what = {"set": lambda o: f"set {o['room']}.{o['field']} {o.get('was')} -> {o['value']}",
                     "remove": lambda o: f"remove {o['room']}.{o['field']}",
-                    "add_cut": lambda o: f"add cut: {o['cut']['room']} within {o['cut']['max_mm'] / 1000:.2f} m of an exit ({o['cut']['basis']})",
+                    "add_cut": lambda o: f"add cut: {o['cut']['room']} within {o['cut']['max_mm'] / 1000:.2f} m of an exit ({o['cut']['basis']}{': the kernel rule, exactly' if o['cut']['basis'] == 'model' else ''})",
                     "tighten_cut": lambda o: f"tighten cut {o['index']} to {o['value'] / 1000:.2f} m (heuristic)"}[a["op"]](a)
             L.append(f"- action: {what} (because: {a.get('because')}{', priority ' + str(a['priority']) if 'priority' in a else ''})")
         if r.get("certified"):
             L.append(f"- certificates: {'verified' if r['certified']['verified'] else 'REJECTED'}")
+        if r.get("oracle"):
+            L.append(f"- independent travel oracle vs kernel: max difference {r['oracle']['max_diff_mm']} mm over {len(r['oracle']['rooms'])} rooms")
+        if r.get("absorbed"):
+            L.append(f"- leftover folded into rooms: {', '.join(f'{f} -> {t}' for f, t in r['absorbed'])}")
         if r.get("stop"):
             L.append(f"- stop: {r['stop']}")
         L.append("")

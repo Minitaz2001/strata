@@ -54,3 +54,18 @@ python solver/e2e_loop.py                                                     # 
 - **e2e** (`e2e_loop.py`, 60 s solves): loop_A PASS certified in 7 iterations / ~260 s (widths -> floors, bedrooms take
   east light); loop_T PASS certified in 7 iterations / ~430 s (necessary cuts, then heuristic tightenings to close the
   gap between the sound bound and the kernel's anchored model).
+
+### S7: the kernel's travel rule inside the solver
+
+- Rooms are rectangles, so the kernel's anchored exit-access travel is a polyline through door midpoints (open links:
+  the anchor lattice); `solver/travel_oracle.py` reproduces it from the plan alone and agrees with the kernel to 0.0 mm
+  on every room of both loop plans (checked on every certified pass, trace line "independent travel oracle").
+- A room that fails travel now gets a `model` cut: on every edge of the room both corners reach an exit enclosure
+  within the limit by ONE route of exact legs (d^2 >= dx^2 + dy^2), through its own tenancy and common rooms only.
+  Sufficient for the kernel's travel predicate; loop_T went from 7 iterations / 428 s with heuristic tightenings to
+  2 iterations / ~125 s with none.
+- `solver/routes.py` (route enumeration with the tenancy filter) and `solver/absorb.py` (fold filler rectangles into
+  a neighbour within its area cap; kept only if the kernel still passes) were written by the local Nanbeige swarm from
+  specs and graded on hidden tests; `travel_oracle.py` likewise, with two review fixes marked in the code.
+- Leftover space in the walk-up briefs is the brief's, not the solver's: the rooms at their largest cover ~212 of
+  232 m2, so the pre-check now warns `PROGRAM_UNDER_LOT`; absorption correctly refuses to push rooms past their caps.

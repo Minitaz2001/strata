@@ -182,7 +182,9 @@ class Model:
         for k, c in enumerate(self.b.get("cuts", [])):
             L = self.lit(f"cut {k}: {c['room']} within {c['max_mm']:.0f} mm of {'/'.join(c['exits'])} ({c['basis']})", kind="cut", cut=k, room=c["room"])
             self.distance_cut(c["room"], c["exits"], c["max_mm"], L)
-            if c.get("route", True):
+            if c.get("basis") == "model" and self.route_exact(c["room"], c["exits"], c["max_mm"], L):
+                pass
+            elif c.get("route", True):
                 self.route_cut(c["room"], c["exits"], c["max_mm"], L)
         # objective: areas near the middle of their ranges, little leftover
         dev = []
@@ -287,6 +289,81 @@ class Model:
                 m.Add(sum(legs) <= int(max_mm * S // self.q) + slack).OnlyEnforceIf(b)
                 ors.append(b)
             m.AddBoolOr(ors).OnlyEnforceIf(L)
+
+    def route_exact(self, rid, exits, max_mm, L) -> bool:
+        """The kernel's own travel rule, exactly (basis "model"; S7). Rooms are rectangles, so the kernel's anchored
+        travel from a point is a polyline through door MIDPOINTS (to_building centres every door on its shared wall;
+        open links are crossed at the midpoint here, an upper bound on the kernel's anchor lattice) ending at the
+        crossing into an exit enclosure, never through another tenancy. Legs are exact: an integer d with
+        d * d >= dx * dx + dy * dy in doubled quanta, i.e. the distance rounded up. On every edge of the room both
+        endpoints must make the limit by ONE common route; travel along one route is convex along the edge, so every
+        boundary point the kernel samples (corners and wall junctions) makes it too. Sufficient for the kernel's
+        travel predicate (with 20 mm slack for door rounding); returns False when no enclosure route exists."""
+        m, R = self.m, self.R[rid]["v"]
+        spec = {r["id"]: r for r in self.b["rooms"]}
+        ten = spec[rid].get("tenancy")
+        enc = {e for e in exits if spec.get(e, {}).get("exit_enclosure")}
+        from routes import simple_paths
+
+        adj: dict = {}
+        by_pair: dict = {}
+        for lk in self.b.get("links", []):
+            adj.setdefault(lk["a"], []).append(lk["b"])
+            adj.setdefault(lk["b"], []).append(lk["a"])
+            by_pair.setdefault(frozenset((lk["a"], lk["b"])), lk)
+        ok = lambda v: v in self.R and not spec[v].get("exit_enclosure") and spec[v].get("tenancy") in (None, ten)
+        room_paths = simple_paths(adj, rid, enc, 8, ok)[:16]
+        paths = [[(u, w, by_pair[frozenset((u, w))]) for u, w in zip(rp, rp[1:])] for rp in room_paths]
+        if not paths:
+            return False
+        big2 = 2 * max(self.W, self.H)
+        lim = int((max_mm - 20) * 2 // self.q)
+        mids: dict = {}
+
+        def mid(lk):
+            key = (lk["a"], lk["b"])
+            if key not in mids:
+                px, py = m.NewIntVar(0, 2 * self.W, ""), m.NewIntVar(0, 2 * self.H, "")
+                for (sd, o, line, lo, hi) in self.walls.get(key, []):
+                    if o == "v":
+                        m.Add(px == 2 * line).OnlyEnforceIf(sd)
+                        m.Add(py == lo + hi).OnlyEnforceIf(sd)
+                    else:
+                        m.Add(py == 2 * line).OnlyEnforceIf(sd)
+                        m.Add(px == lo + hi).OnlyEnforceIf(sd)
+                mids[key] = (px, py)
+            return mids[key]
+
+        def leg(a, b):
+            dx, dy = m.NewIntVar(0, big2, ""), m.NewIntVar(0, big2, "")
+            m.AddAbsEquality(dx, a[0] - b[0])
+            m.AddAbsEquality(dy, a[1] - b[1])
+            sx, sy = m.NewIntVar(0, big2 * big2, ""), m.NewIntVar(0, big2 * big2, "")
+            m.AddMultiplicationEquality(sx, [dx, dx])
+            m.AddMultiplicationEquality(sy, [dy, dy])
+            d = m.NewIntVar(0, 2 * big2, "")
+            dd = m.NewIntVar(0, 4 * big2 * big2, "")
+            m.AddMultiplicationEquality(dd, [d, d])
+            m.Add(dd >= sx + sy)
+            return d
+
+        corners = {"sw": (2 * R["x0"], 2 * R["y0"]), "se": (2 * R["x1"], 2 * R["y0"]),
+                   "nw": (2 * R["x0"], 2 * R["y1"]), "ne": (2 * R["x1"], 2 * R["y1"])}
+        tails = []
+        for pth in paths:
+            pts = [mid(lk) for (_, _, lk) in pth]
+            tail = sum(leg(a, b) for a, b in zip(pts, pts[1:])) if len(pts) > 1 else 0
+            tails.append((pts[0], tail))
+        tot = {(c, i): leg(pt, first) + tail for c, pt in corners.items() for i, (first, tail) in enumerate(tails)}
+        for e1, e2 in (("sw", "se"), ("se", "ne"), ("ne", "nw"), ("nw", "sw")):
+            ors = []
+            for i in range(len(tails)):
+                b = m.NewBoolVar("")
+                m.Add(tot[(e1, i)] <= lim).OnlyEnforceIf(b)
+                m.Add(tot[(e2, i)] <= lim).OnlyEnforceIf(b)
+                ors.append(b)
+            m.AddBoolOr(ors).OnlyEnforceIf(L)
+        return True
 
     def hint(self, rect: dict):
         lx, ly = self.lot[0], self.lot[1]
@@ -434,7 +511,7 @@ def minimal_conflict(brief: dict, seconds: float, trial_seconds: float | None = 
     return [names[j] for j in core]
 
 
-def to_building(brief: dict, M: Model, s: cp_model.CpSolver) -> tuple[dict, dict]:
+def to_building(brief: dict, M: Model, s: cp_model.CpSolver, absorb: bool = False) -> tuple[dict, dict]:
     q, (lx, ly, _, _) = M.q, M.lot
     rect = {}
     for rid, R in M.R.items():
@@ -444,6 +521,22 @@ def to_building(brief: dict, M: Model, s: cp_model.CpSolver) -> tuple[dict, dict
         r = [lx + s.Value(v["x0"]) * q, ly + s.Value(v["y0"]) * q, lx + s.Value(v["x1"]) * q, ly + s.Value(v["y1"]) * q]
         if r[2] > r[0] and r[3] > r[1]:
             rect[rid] = r
+    M.absorbed = []
+    if absorb:
+        # S7: fold leftover filler rectangles into a neighbour when the union is a rectangle within the neighbour's
+        # area cap (area_ceiling_m2, else the top of area_m2); enclosures never grow. The kernel judges the result.
+        from absorb import absorb_fillers
+
+        spec = {r["id"]: r for r in brief["rooms"]}
+        fill = {k for k in rect if spec[k].get("filler")}
+        caps = {}
+        for k in rect:
+            sp = spec[k]
+            if sp.get("exit_enclosure") or sp.get("fixed"):
+                caps[k] = 0
+            elif sp.get("area_ceiling_m2") or sp.get("area_m2"):
+                caps[k] = (sp.get("area_ceiling_m2") or sp["area_m2"][1]) * 1e6
+        rect, M.absorbed = absorb_fillers(rect, fill, caps)
     pts: set[tuple[int, int]] = set()
     for r in rect.values():
         pts |= {(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])}
@@ -579,9 +672,19 @@ def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, c
         res["conflict_trials"] = info["trials"]
         res["conflict_unproved"] = info["unproved"]
     elif st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        doc, rect = to_building(brief, M, s)
+        doc, rect = to_building(brief, M, s, absorb=True)
         doc["certificates"] = certificates
         out = run_kernel(doc, workdir / "plan.building.json")
+        res["absorbed"] = M.absorbed
+        if M.absorbed and not (out.get("ibc") or {}).get("pass"):
+            # merging leftovers made a room fail (or broke the input): judge the plan as solved instead
+            doc2, rect2 = to_building(brief, M, s, absorb=False)
+            doc2["certificates"] = certificates
+            out2 = run_kernel(doc2, workdir / "plan.building.json")
+            if "error" in out or (out2.get("ibc") or {}).get("pass"):
+                doc, rect, out = doc2, rect2, out2
+                res["absorbed"] = []
+                res["absorb_reverted"] = True
         (workdir / "plan.out.json").write_text(json.dumps(out), encoding="utf-8")
         res.update(rect=rect, doc=doc, out=out)
         svg(rect, doc, M.lot, workdir / "plan.svg", f"{res['status']}, kernel {'PASS' if (out.get('ibc') or {}).get('pass') else 'not passing'}")
