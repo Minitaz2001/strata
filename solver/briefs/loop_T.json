@@ -1,0 +1,350 @@
+{
+ "schema": "strata.intent/1",
+ "note": "brief B with a synthetic 16 m travel limit (NOT a code value): makes the first plan fail the kernel so the loop has to turn travel failures into cuts",
+ "lot": [
+  0,
+  0,
+  7620,
+  30480
+ ],
+ "quantum_mm": 127,
+ "storey": {
+  "id": "L2",
+  "z_mm": 0,
+  "height_mm": 3000
+ },
+ "rooms": [
+  {
+   "id": "S1",
+   "name": "Stair 1",
+   "fixed": [
+    1270,
+    0,
+    3810,
+    5080
+   ],
+   "exit_enclosure": true
+  },
+  {
+   "id": "S2",
+   "name": "Stair 2",
+   "fixed": [
+    0,
+    25400,
+    2540,
+    30480
+   ],
+   "exit_enclosure": true
+  },
+  {
+   "id": "CORR",
+   "name": "Corridor",
+   "area_m2": [
+    15,
+    40
+   ],
+   "min_side_mm": 1140,
+   "corridor": true,
+   "occupancy": "R-2",
+   "load_factor_ft2": 200
+  },
+  {
+   "id": "A_FOY",
+   "name": "2A Foyer",
+   "area_m2": [
+    3,
+    8
+   ],
+   "min_side_mm": 1200,
+   "tenancy": "2A",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    0,
+    7620,
+    16510
+   ]
+  },
+  {
+   "id": "A_LIV",
+   "name": "2A Living",
+   "area_m2": [
+    16,
+    30
+   ],
+   "min_side_mm": 3000,
+   "light": [
+    "front",
+    "rear"
+   ],
+   "tenancy": "2A",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    0,
+    7620,
+    16510
+   ]
+  },
+  {
+   "id": "A_KIT",
+   "name": "2A Kitchen",
+   "area_m2": [
+    5,
+    12
+   ],
+   "min_side_mm": 1800,
+   "tenancy": "2A",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    0,
+    7620,
+    16510
+   ]
+  },
+  {
+   "id": "A_BED",
+   "name": "2A Bedroom",
+   "area_m2": [
+    9.3,
+    16
+   ],
+   "min_side_mm": 2700,
+   "light": [
+    "front",
+    "rear",
+    "east"
+   ],
+   "tenancy": "2A",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    0,
+    7620,
+    16510
+   ]
+  },
+  {
+   "id": "A_BATH",
+   "name": "2A Bath",
+   "area_m2": [
+    3.5,
+    7
+   ],
+   "min_side_mm": 1500,
+   "tenancy": "2A",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "occupiable": false,
+   "zone": [
+    0,
+    0,
+    7620,
+    16510
+   ]
+  },
+  {
+   "id": "B_FOY",
+   "name": "2B Foyer",
+   "area_m2": [
+    3,
+    8
+   ],
+   "min_side_mm": 1200,
+   "tenancy": "2B",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    13970,
+    7620,
+    30480
+   ]
+  },
+  {
+   "id": "B_LIV",
+   "name": "2B Living",
+   "area_m2": [
+    16,
+    30
+   ],
+   "min_side_mm": 3000,
+   "light": [
+    "front",
+    "rear"
+   ],
+   "tenancy": "2B",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    13970,
+    7620,
+    30480
+   ]
+  },
+  {
+   "id": "B_KIT",
+   "name": "2B Kitchen",
+   "area_m2": [
+    5,
+    12
+   ],
+   "min_side_mm": 1800,
+   "tenancy": "2B",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    13970,
+    7620,
+    30480
+   ]
+  },
+  {
+   "id": "B_BED",
+   "name": "2B Bedroom",
+   "area_m2": [
+    9.3,
+    16
+   ],
+   "min_side_mm": 2700,
+   "light": [
+    "front",
+    "rear",
+    "east"
+   ],
+   "tenancy": "2B",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "zone": [
+    0,
+    13970,
+    7620,
+    30480
+   ]
+  },
+  {
+   "id": "B_BATH",
+   "name": "2B Bath",
+   "area_m2": [
+    3.5,
+    7
+   ],
+   "min_side_mm": 1500,
+   "tenancy": "2B",
+   "occupancy": "R-2",
+   "load_factor_ft2": 200,
+   "occupiable": false,
+   "zone": [
+    0,
+    13970,
+    7620,
+    30480
+   ]
+  },
+  {
+   "id": "X1",
+   "filler": true
+  },
+  {
+   "id": "X2",
+   "filler": true
+  },
+  {
+   "id": "X3",
+   "filler": true
+  },
+  {
+   "id": "X4",
+   "filler": true
+  }
+ ],
+ "links": [
+  {
+   "a": "CORR",
+   "b": "S1",
+   "door_mm": 914
+  },
+  {
+   "a": "CORR",
+   "b": "S2",
+   "door_mm": 914
+  },
+  {
+   "a": "A_FOY",
+   "b": "CORR",
+   "door_mm": 914
+  },
+  {
+   "a": "A_FOY",
+   "b": "A_LIV",
+   "open_mm": 1200
+  },
+  {
+   "a": "A_LIV",
+   "b": "A_KIT",
+   "open_mm": 1200
+  },
+  {
+   "a": "A_LIV",
+   "b": "A_BED",
+   "door_mm": 813
+  },
+  {
+   "a": "A_FOY",
+   "b": "A_BATH",
+   "door_mm": 762
+  },
+  {
+   "a": "B_FOY",
+   "b": "CORR",
+   "door_mm": 914
+  },
+  {
+   "a": "B_FOY",
+   "b": "B_LIV",
+   "open_mm": 1200
+  },
+  {
+   "a": "B_LIV",
+   "b": "B_KIT",
+   "open_mm": 1200
+  },
+  {
+   "a": "B_LIV",
+   "b": "B_BED",
+   "door_mm": 813
+  },
+  {
+   "a": "B_FOY",
+   "b": "B_BATH",
+   "door_mm": 762
+  }
+ ],
+ "exits": [
+  {
+   "room": "S1",
+   "edge": "front",
+   "door_mm": 914
+  },
+  {
+   "room": "S2",
+   "edge": "rear",
+   "door_mm": 914
+  }
+ ],
+ "code": {
+  "standard": "IBC2021",
+  "sprinklered": true,
+  "limits": {
+   "min_exit_door_clear_width_mm": 813,
+   "travel_m": 16
+  }
+ }
+}

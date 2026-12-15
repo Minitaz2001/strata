@@ -39,7 +39,10 @@ TAGS = ("occupancy", "tenancy", "load_factor", "load_factor_ft2", "corridor", "e
 
 class Model:
     def __init__(self, brief: dict):
-        self.b = brief
+        import copy
+
+        self.b = copy.deepcopy(brief)  # the model never writes into the caller's brief
+        self.link_sides: dict = {}
         q = brief.get("quantum_mm", 60)
         x0, y0, x1, y1 = brief["lot"]
         if (x1 - x0) % q or (y1 - y0) % q:
@@ -48,15 +51,17 @@ class Model:
         self.W, self.H = (x1 - x0) // q, (y1 - y0) // q
         self.m = cp_model.CpModel()
         self.req: list[tuple[str, object]] = []  # (requirement text, assumption literal)
+        self.meta: list[dict] = []  # per requirement: {"kind": pin|zone|area|min_side|light|fill|link|exit|cut, "room"/"link"/"cut"}
         self.R: dict[str, dict] = {}
         self.build()
 
     def u(self, mm: float, up=True) -> int:
         return math.ceil(mm / self.q) if up else math.floor(mm / self.q)
 
-    def lit(self, text: str):
+    def lit(self, text: str, **meta):
         v = self.m.NewBoolVar(text[:60])
         self.req.append((text, v))
+        self.meta.append(meta)
         return v
 
     def build(self):
@@ -126,26 +131,26 @@ class Model:
             areas.append(a)
             if "fixed" in r:
                 fx0, fy0, fx1, fy1 = r["fixed"]
-                L = self.lit(f"{rid} is pinned at {r['fixed']}")
+                L = self.lit(f"{rid} is pinned at {r['fixed']}", kind="pin", room=rid)
                 for key, val in (("x0", fx0 - x0l), ("x1", fx1 - x0l), ("y0", fy0 - y0l), ("y1", fy1 - y0l)):
                     if val % self.q:
                         raise SystemExit(f"{rid} fixed coordinate {val} not on the {self.q} mm quantum")
                     m.Add(v[key] == val // self.q).OnlyEnforceIf(L)
             if "zone" in r:
                 zx0, zy0, zx1, zy1 = r["zone"]
-                L = self.lit(f"{rid} inside its zone {r['zone']}")
+                L = self.lit(f"{rid} inside its zone {r['zone']}", kind="zone", room=rid)
                 m.Add(v["x0"] >= self.u(zx0 - x0l)).OnlyEnforceIf(L)
                 m.Add(v["y0"] >= self.u(zy0 - y0l)).OnlyEnforceIf(L)
                 m.Add(v["x1"] <= self.u(zx1 - x0l, up=False)).OnlyEnforceIf(L)
                 m.Add(v["y1"] <= self.u(zy1 - y0l, up=False)).OnlyEnforceIf(L)
             if "area_m2" in r:
                 lo, hi = r["area_m2"]
-                L = self.lit(f"{rid} area {lo}-{hi} m2")
+                L = self.lit(f"{rid} area {lo}-{hi} m2", kind="area", room=rid)
                 qq = self.q * self.q
                 m.Add(a >= math.ceil(lo * 1e6 / qq)).OnlyEnforceIf(L)
                 m.Add(a <= math.floor(hi * 1e6 / qq)).OnlyEnforceIf(L)
             if "min_side_mm" in r:
-                L = self.lit(f"{rid} at least {r['min_side_mm']} mm wide")
+                L = self.lit(f"{rid} at least {r['min_side_mm']} mm wide", kind="min_side", room=rid)
                 s_ = self.u(r["min_side_mm"])
                 m.Add(w >= s_).OnlyEnforceIf(L)
                 m.Add(h >= s_).OnlyEnforceIf(L)
@@ -154,20 +159,27 @@ class Model:
                 m.Add(h >= 1)
             self.R[rid] = {"v": v, "w": w, "h": h, "a": a, "pres": pres, "spec": r}
             if r.get("light"):
-                L = self.lit(f"{rid} daylight from {'/'.join(r['light'])}")
+                L = self.lit(f"{rid} daylight from {'/'.join(r['light'])}", kind="light", room=rid)
                 self.edge_contact(rid, r["light"], self.u(LIGHT_MIN_MM), L)
-        Lt = self.lit("the rooms fill the lot")
+        Lt = self.lit("the rooms fill the lot", kind="fill")
         for cell in cover.values():
             m.Add(sum(cell) == 1).OnlyEnforceIf(Lt)
         m.Add(sum(areas) == W * H).OnlyEnforceIf(Lt)  # implied; helps propagation
         for lk in self.b.get("links", []):
             need = (lk.get("door_mm") or lk.get("open_mm") or 900) + (2 * JAMB_MM if lk.get("door_mm") else 0)
             kind = f"a {lk['door_mm']} mm door" if lk.get("door_mm") else f"a {lk.get('open_mm', 900)} mm opening"
-            L = self.lit(f"{lk['a']} next to {lk['b']} with {kind}")
-            lk["_sides"] = self.adjacent(lk["a"], lk["b"], self.u(need), L)
+            L = self.lit(f"{lk['a']} next to {lk['b']} with {kind}", kind="link", link=[lk["a"], lk["b"]])
+            self.link_sides[(lk["a"], lk["b"])] = self.adjacent(lk["a"], lk["b"], self.u(need), L)
         for ex in self.b.get("exits", []):
-            L = self.lit(f"{ex['room']} has a {ex['door_mm']} mm exit door on the {ex['edge']}")
+            L = self.lit(f"{ex['room']} has a {ex['door_mm']} mm exit door on the {ex['edge']}", kind="exit", room=ex["room"])
             self.edge_contact(ex["room"], [ex["edge"]], self.u(ex["door_mm"] + 2 * JAMB_MM), L)
+        # kernel-derived cuts: every corner of the room within max_mm (straight line, L-inf and L1/sqrt2 bounds) of the
+        # rectangle of SOME exit. Straight-line distance never exceeds travel, so with the limit the kernel must meet
+        # this is a necessary condition: it never removes a plan the kernel would pass ("basis": "necessary"); a
+        # tightened cut ("basis": "heuristic") may.
+        for k, c in enumerate(self.b.get("cuts", [])):
+            L = self.lit(f"cut {k}: {c['room']} within {c['max_mm']:.0f} mm of {'/'.join(c['exits'])} ({c['basis']})", kind="cut", cut=k, room=c["room"])
+            self.distance_cut(c["room"], c["exits"], c["max_mm"], L)
         # objective: areas near the middle of their ranges, little leftover
         dev = []
         for rid, R in self.R.items():
@@ -178,6 +190,35 @@ class Model:
                 m.AddAbsEquality(d, R["a"] - t)
                 dev.append(d)
         m.Minimize(sum(dev) + 4 * sum(fill_areas))
+
+    def distance_cut(self, rid, exits, max_mm, L):
+        m, R = self.m, self.R[rid]["v"]
+        lim = int(max_mm // self.q)
+        lim1 = int(max_mm * 1.4142135 // self.q)
+        big = max(self.W, self.H)
+        for cx, cy in ((R["x0"], R["y0"]), (R["x1"], R["y0"]), (R["x0"], R["y1"]), (R["x1"], R["y1"])):
+            ors = []
+            for e in exits:
+                E = self.R[e]["v"]
+                b = m.NewBoolVar("")
+                dx, dy = m.NewIntVar(0, big, ""), m.NewIntVar(0, big, "")
+                m.Add(dx >= E["x0"] - cx)
+                m.Add(dx >= cx - E["x1"])
+                m.Add(dy >= E["y0"] - cy)
+                m.Add(dy >= cy - E["y1"])
+                m.Add(dx <= lim).OnlyEnforceIf(b)
+                m.Add(dy <= lim).OnlyEnforceIf(b)
+                m.Add(dx + dy <= lim1).OnlyEnforceIf(b)
+                ors.append(b)
+            m.AddBoolOr(ors).OnlyEnforceIf(L)
+
+    def hint(self, rect: dict):
+        lx, ly = self.lot[0], self.lot[1]
+        for rid, r in rect.items():
+            if rid in self.R:
+                v = self.R[rid]["v"]
+                for key, val in zip(("x0", "y0", "x1", "y1"), ((r[0] - lx) // self.q, (r[1] - ly) // self.q, (r[2] - lx) // self.q, (r[3] - ly) // self.q)):
+                    self.m.AddHint(v[key], int(val))
 
     def edge_contact(self, rid, edges, need, L):
         m, R = self.m, self.R[rid]["v"]
@@ -240,7 +281,7 @@ def solver(seconds: float) -> cp_model.CpSolver:
     return s
 
 
-def minimal_conflict(brief: dict, seconds: float, trial_seconds: float = 15.0) -> list[str]:
+def minimal_conflict(brief: dict, seconds: float, trial_seconds: float = 15.0, with_meta: bool = False):
     """Deletion-based MUS: start from CP-SAT's sufficient assumptions, drop each requirement that is not needed."""
     M = Model(brief)
     s, st = M.solve(seconds)
@@ -268,6 +309,8 @@ def minimal_conflict(brief: dict, seconds: float, trial_seconds: float = 15.0) -
             core_idx = trial
         else:
             i += 1
+    if with_meta:
+        return [(names[j], M.meta[j]) for j in core_idx]
     return [names[j] for j in core_idx]
 
 
@@ -388,6 +431,35 @@ def svg(rect: dict, doc: dict, lot, path: Path, title: str):
         out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle">{rid}</text><text x="{cx:.1f}" y="{cy + 10:.1f}" text-anchor="middle" fill="#666">{area:.1f} m²</text>')
     out.append("</svg>")
     path.write_text("\n".join(out), encoding="utf-8")
+
+
+def run_kernel(doc: dict, path: Path) -> dict:
+    path.write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    r = subprocess.run([str(EXE), str(path)], capture_output=True, text=True)
+    return json.loads(r.stdout)
+
+
+def step(brief: dict, seconds: float, workdir: Path, hint: dict | None = None, certificates: bool = False) -> dict:
+    """One proposal: solve, and either explain infeasibility or hand the plan to the kernel."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    t = time.time()
+    M = Model(brief)
+    if hint:
+        M.hint(hint)
+    s, st = M.solve(seconds)
+    res = {"status": s.StatusName(st), "solve_s": round(time.time() - t, 2), "requirements": len(M.req)}
+    if st == cp_model.INFEASIBLE:
+        t2 = time.time()
+        res["conflict"] = [{"text": tx, **mt} for tx, mt in minimal_conflict(brief, seconds, with_meta=True)]
+        res["conflict_s"] = round(time.time() - t2, 2)
+    elif st in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        doc, rect = to_building(brief, M, s)
+        doc["certificates"] = certificates
+        out = run_kernel(doc, workdir / "plan.building.json")
+        (workdir / "plan.out.json").write_text(json.dumps(out), encoding="utf-8")
+        res.update(rect=rect, doc=doc, out=out)
+        svg(rect, doc, M.lot, workdir / "plan.svg", f"{res['status']}, kernel {'PASS' if (out.get('ibc') or {}).get('pass') else 'not passing'}")
+    return res
 
 
 def main(argv):

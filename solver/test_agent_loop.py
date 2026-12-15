@@ -1,0 +1,71 @@
+"""Fast tests of the agent loop's decision logic (no solving): reviser policy, patches, kernel feedback -> cuts.
+
+    python solver/test_agent_loop.py
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_loop as al  # noqa: E402
+
+BRIEF = {
+    "priorities": {"zone": 1, "area": 3, "min_side": 4, "light": 6},
+    "rooms": [
+        {"id": "S2", "fixed": [0, 0, 1, 1], "exit_enclosure": True},
+        {"id": "LIV", "area_m2": [16, 30], "min_side_mm": 3000, "area_floor_m2": 12, "light": ["rear"], "priority": {"light": 8}},
+        {"id": "BED", "area_m2": [9.3, 16], "min_side_mm": 2700, "min_side_floor_mm": 2134, "zone": [0, 0, 5, 5],
+         "light": ["rear"], "light_options": ["east"]},
+    ],
+    "exits": [{"room": "S2", "edge": "rear", "door_mm": 914}],
+}
+CONFLICT = {"conflict": [
+    {"text": "S2 pinned", "kind": "pin", "room": "S2"},
+    {"text": "LIV light", "kind": "light", "room": "LIV"},
+    {"text": "BED min side", "kind": "min_side", "room": "BED"},
+    {"text": "BED zone", "kind": "zone", "room": "BED"},
+    {"text": "BED light", "kind": "light", "room": "BED"},
+]}
+
+
+def test_reviser_relaxes_lowest_priority_first_and_never_locked():
+    rv = al.DeterministicReviser()
+    ops = rv.revise(BRIEF, CONFLICT)
+    assert ops == [{"op": "remove", "room": "BED", "field": "zone", "why": "zones are rough guidance", "because": "BED zone", "priority": 1}], ops
+    b = al.apply(BRIEF, ops)
+    ops2 = rv.revise(b, CONFLICT)  # zone gone -> next: min side (4) before light (6); pin (10) and LIV light (8) later
+    assert ops2[0]["field"] == "min_side_mm" and ops2[0]["value"] == 2400
+    b = al.apply(b, ops2)
+    b = al.apply(b, rv.revise(b, CONFLICT))  # 2400 -> 2134 (floor)
+    assert next(r for r in b["rooms"] if r["id"] == "BED")["min_side_mm"] == 2134
+    ops4 = rv.revise(b, CONFLICT)  # min side at its floor -> light: add the east option
+    assert ops4[0]["field"] == "light" and ops4[0]["value"] == ["rear", "east"]
+    b = al.apply(b, ops4)
+    ops5 = rv.revise(b, CONFLICT)  # BED exhausted -> LIV light has no options -> nothing; the pin is locked
+    assert ops5 == [], ops5
+
+
+def test_kernel_travel_failure_becomes_a_necessary_cut_then_a_heuristic_tightening():
+    out = {"ibc": {"rooms": [{"room": "BED", "travel": "fail", "exit_access_travel_m": 19.0, "limits": {"travel_m": [16.0, 16.0]}}],
+                   "storeys": [{"storey": "L2", "predicates": {"travel": "fail", "exits": "pass"}}]}}
+    ops, stops = al.kernel_feedback(BRIEF, out, {})
+    assert stops == [] and ops[0]["op"] == "add_cut"
+    c = ops[0]["cut"]
+    assert c == {"room": "BED", "kind": "travel", "max_mm": 16000.0, "exits": ["S2"], "basis": "necessary"}, c
+    b = al.apply(BRIEF, ops)
+    ops2, _ = al.kernel_feedback(b, out, {})
+    assert ops2[0]["op"] == "tighten_cut" and ops2[0]["value"] == round(16000 * 16 / 19)
+    b = al.apply(b, ops2)
+    assert b["cuts"][0]["basis"] == "heuristic"
+
+
+def test_non_geometric_kernel_failures_stop_the_loop_with_a_reason():
+    out = {"ibc": {"rooms": [], "storeys": [{"storey": "L2", "predicates": {"exits": "fail", "capacity": "undecided"}}]}}
+    ops, stops = al.kernel_feedback(BRIEF, out, {})
+    assert ops == [] and len(stops) == 2 and "exits fail" in stops[0]
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
