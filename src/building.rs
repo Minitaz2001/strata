@@ -319,6 +319,7 @@ fn room_tags(r: &V, rid: &str) -> Res<RoomTags> {
         tenancy: label("tenancy")?,
         occupiable: flag("occupiable")?,
         load_factor: lf,
+        scissor_group: label("scissor_group")?,
     })
 }
 
@@ -935,6 +936,9 @@ fn compile_storey(
             }
             if let Some(x) = t.occupiable {
                 rj["occupiable"] = json!(x);
+            }
+            if let Some(x) = &t.scissor_group {
+                rj["scissor_group"] = json!(x);
             }
             if let Some((n, d)) = t.load_factor {
                 rj["load_factor_m2"] = json!(n as f64 / d as f64);

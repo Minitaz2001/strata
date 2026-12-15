@@ -75,6 +75,9 @@ pub struct RoomTags {
     pub occupiable: Option<bool>,
     /// m^2 per occupant as an exact rational (num, den)
     pub load_factor: Option<(i128, i128)>,
+    /// IBC 2021 1007.1.1: interlocking / scissor stairs count as ONE exit stairway. Exit-enclosure rooms that
+    /// share a scissor_group are joined into a single exit stack.
+    pub scissor_group: Option<String>,
 }
 
 impl RoomTags {
@@ -85,6 +88,7 @@ impl RoomTags {
             || self.tenancy.is_some()
             || self.occupiable.is_some()
             || self.load_factor.is_some()
+            || self.scissor_group.is_some()
     }
 }
 
@@ -275,6 +279,32 @@ pub fn two_way_nodes(n: usize, edges: &[(usize, usize)], s: usize) -> Vec<bool> 
 /// points of the SAME exit never count as a separation): returns (ok, S^2, D^2) with
 /// S^2 = max squared distance between points of different exits, D^2 = max squared distance between
 /// two points of the area served, ok iff >= 2 exits and k^2 S^2 >= D^2.
+/// true iff some edge of ring a and some edge of ring b are collinear and overlap in a segment of positive length
+pub fn rings_share_wall(a: &[Pt], b: &[Pt]) -> bool {
+    let cr = |o: Pt, p: Pt, q: Pt| -> i128 { (p[0] - o[0]) as i128 * (q[1] - o[1]) as i128 - (p[1] - o[1]) as i128 * (q[0] - o[0]) as i128 };
+    for i in 0..a.len() {
+        let (p, q) = (a[i], a[(i + 1) % a.len()]);
+        let (dx, dy) = ((q[0] - p[0]) as i128, (q[1] - p[1]) as i128);
+        let len2 = dx * dx + dy * dy;
+        if len2 == 0 {
+            continue;
+        }
+        for j in 0..b.len() {
+            let (u, v) = (b[j], b[(j + 1) % b.len()]);
+            if cr(p, q, u) != 0 || cr(p, q, v) != 0 {
+                continue;
+            }
+            let t = |x: Pt| (x[0] - p[0]) as i128 * dx + (x[1] - p[1]) as i128 * dy;
+            let (tu, tv) = (t(u), t(v));
+            let (lo, hi) = (tu.min(tv).max(0), tu.max(tv).min(len2));
+            if hi > lo {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn remoteness(area_pts: &[Pt], exits: &[Vec<Pt>], k: i128) -> (bool, i128, i128) {
     let d2 = |a: Pt, b: Pt| -> i128 {
         let (dx, dy) = ((a[0] - b[0]) as i128, (a[1] - b[1]) as i128);
@@ -450,10 +480,41 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             }
         }
     }
+    // IBC 1007.1.1 scissor / interlocking stairs: one exit stairway
+    let mut scissor: Map<String, usize> = Map::new();
+    for r in 0..nr {
+        if let Some(g) = &inp.meta[r].tags.scissor_group {
+            if !enc(r) {
+                warnings.push(format!("SCISSOR_GROUP_ON_NON_ENCLOSURE room {} scissor_group={g} (ignored: only exit_enclosure rooms form exit stairways)", inp.rooms[r].id));
+                continue;
+            }
+            match scissor.get(g) {
+                Some(&r0) => join(r0, r, &mut parent),
+                None => {
+                    scissor.insert(g.clone(), r);
+                }
+            }
+        }
+    }
     let mut stacks: Map<usize, Vec<usize>> = Map::new();
     for r in 0..nr {
         if enc(r) {
             stacks.entry(root(&mut parent, r)).or_default().push(r);
+        }
+    }
+    // enclosures of DIFFERENT stacks sharing a wall on one storey are a likely scissor pair (warn; IBC 1007.1.1)
+    {
+        let roots: Vec<(usize, usize)> = (0..nr).filter(|&r| enc(r)).map(|r| (r, root(&mut parent, r))).collect();
+        for i in 0..roots.len() {
+            for j in i + 1..roots.len() {
+                let ((ra, sa), (rb, sb)) = (roots[i], roots[j]);
+                if sa != sb && inp.rooms[ra].storey == inp.rooms[rb].storey && rings_share_wall(&inp.rooms[ra].region.outer, &inp.rooms[rb].region.outer) {
+                    warnings.push(format!(
+                        "POSSIBLE_SCISSOR_PAIR {} {} (exit enclosures of separate stacks share a wall; if these are interlocking/scissor stairs tag both with the same scissor_group, IBC 2021 1007.1.1 counts them as one exit)",
+                        inp.rooms[ra].id, inp.rooms[rb].id
+                    ));
+                }
+            }
         }
     }
     let stack_name = |rt: usize, stacks: &Map<usize, Vec<usize>>| -> String {
@@ -946,6 +1007,9 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
         let mut exits_json = Vec::new();
         let mut caps: Vec<i128> = Vec::new();
         let mut narrow: Vec<V> = Vec::new();
+        // doors with no clear_width_mm: the span is only an UPPER bound on the IBC 1010.1.1 clear width (measured
+        // between door face and stop with the door open 90 deg), so width checks that pass on the span are undecided
+        let mut width_unknown: Vec<String> = Vec::new();
         let mut pts_by_exit: Vec<Vec<Pt>> = Vec::new();
         for e in &exit_ids {
             let ds: Vec<&Portal> = exits.iter().filter(|p| p.exit.as_ref() == Some(e)).collect();
@@ -960,7 +1024,8 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                     Some(w) => (w as i128, "clear_width_mm"),
                     None => {
                         let (dx, dy) = ((p.b[0] - p.a[0]) as i128, (p.b[1] - p.a[1]) as i128);
-                        (crate::num::isqrt128(dx * dx + dy * dy), "door_span")
+                        width_unknown.push(p.id.clone());
+                        (crate::num::isqrt128(dx * dx + dy * dy), "door_span_upper_bound")
                     }
                 };
                 wsum += w;
@@ -1028,11 +1093,20 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
         let ok_loss = !need_loss || !load_known || 2 * (total - maxcap) >= 381 * load;
         let cap_pred = if occ_rooms.is_empty() || (!load_known && lim.min_exit_door_clear_width_mm.is_none()) {
             "na"
-        } else if ok_width && ok_loss && narrow.is_empty() {
-            "pass"
+        } else if !(ok_width && ok_loss && narrow.is_empty()) {
+            "fail" // fails even with every unknown clear width at its span upper bound: definite
+        } else if !width_unknown.is_empty() {
+            "undecided" // would pass only if the clear widths reach the door spans; give clear_width_mm
         } else {
-            "fail"
+            "pass"
         };
+        if !width_unknown.is_empty() && cap_pred != "na" {
+            warnings.push(format!(
+                "CLEAR_WIDTH_UNKNOWN storey {} doors [{}] (no clear_width_mm; the door span is only an upper bound on the IBC 1010.1.1 clear width, so capacity/min-width cannot pass)",
+                inp.storey_ids[k],
+                width_unknown.join(", ")
+            ));
+        }
 
         // ---- remoteness (area served = exit-access rooms of the storey)
         let area_pts: Vec<Pt> = area.iter().flat_map(|&r| inp.rooms[r].region.outer.iter().copied()).collect();

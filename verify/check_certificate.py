@@ -1462,6 +1462,17 @@ def _verify_ibc_against_input(doc: dict[str, Any], raw: dict[str, Any]) -> tuple
     # 2. Remoteness, occupant load, capacity & 1005.5 loss-of-one-exit, travel predicate consistency
     sprinklered = raw.get("code", {}).get("sprinklered") is True
     k_rem = 3 if sprinklered else 2
+    raw_door_by_id = {d["id"]: d for st in raw["storeys"] for d in st.get("doors", [])}
+    # IBC 1007.1.1: exit enclosures sharing a scissor_group must form ONE exit stack
+    scissor: dict[str, set[str]] = {}
+    for st in raw["storeys"]:
+        for r in st["rooms"]:
+            if r.get("exit_enclosure") and r.get("scissor_group") is not None:
+                scissor.setdefault(str(r["scissor_group"]), set()).add(r["id"])
+    stack_of = {rm: i for i, stk in enumerate(ibc.get("enclosure_stacks", [])) for rm in stk.get("rooms", [])}
+    for g, rooms in scissor.items():
+        if len({stack_of.get(rm, ("missing", rm)) for rm in rooms}) > 1:
+            return False, f"ibc scissor_group {g} split across exit stacks (IBC 1007.1.1 counts it as one exit)"
     door_widths: dict[str, int] = {}
     door_pts: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
     for st in raw["storeys"]:
@@ -1521,6 +1532,10 @@ def _verify_ibc_against_input(doc: dict[str, Any], raw: dict[str, Any]) -> tuple
             exit_caps.append(c_val)
         tot_cap = sum(exit_caps)
         max_cap = max(exit_caps, default=0)
+        # IBC 1010.1.1: a door span is only an upper bound on clear width; capacity may not PASS on spans
+        spans_only = [dw["door"] for ex in sj["exits"] for dw in ex["doors"] if "clear_width_mm" not in raw_door_by_id.get(dw["door"], {})]
+        if spans_only and sj["predicates"].get("capacity") == "pass":
+            return False, f"ibc storey {sid} capacity PASS relies on door spans without clear_width_mm: {spans_only}"
         req = sj.get("required_exits")
         if load > 0:
             if bool(cap["ok_width"]) != (tot_cap >= 381 * load):

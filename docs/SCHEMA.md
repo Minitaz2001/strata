@@ -45,6 +45,7 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 | `holes[]` | `{ "kind": "courtyard"\|"shaft"\|"atrium", "loop": string[] }` (opt) | Simple rings strictly inside `loop` with no edge overlap or nesting. |
 | `egress_sources` | `[i64, i64][]` (opt) | Explicit occupant source points in mm (overrides default corner/dense sources). |
 | `exit_enclosure` | `bool` (opt) | Marks the room as part of a rated exit enclosure (e.g. stair shaft). |
+| `scissor_group` | `string` (opt) | IBC 2021 1007.1.1: enclosures sharing a label (scissor / interlocking stairs) are merged into ONE enclosure stack and count as one exit stairway. Untagged enclosures on one storey that share a wall emit `POSSIBLE_SCISSOR_PAIR`. On a non-enclosure room the tag is ignored with `SCISSOR_GROUP_ON_NON_ENCLOSURE`. |
 | `occupancy` | `string` (opt) | Free-text IBC occupancy group label (e.g. `"R-2"`, `"M"`, `"B"`). |
 | `tenancy` | `string` (opt) | Tenant / dwelling unit id. Egress may only traverse the room's own tenancy and untagged (`tenancy: null`) common rooms (IBC 1016.2). |
 | `occupiable` | `bool` (opt) | Default `true` (except `exit_enclosure` rooms, which are excluded from occupiable space). Set `false` for closets/shafts/mechanical spaces. |
@@ -60,7 +61,7 @@ All coordinates are integer millimetres (`|x|, |y| <= 1_000_000`). Identifiers m
 | `a`, `b` | `string` | Vertex ids of the door endpoints along a shared wall (or exterior wall). |
 | `height` | `i64` | Door height (mm), `> 0`. |
 | `rooms` | `[string, string]` | Adjacent rooms, or `[room_id, "OUT"]` for an exterior door. |
-| `clear_width_mm` | `i64` (opt) | Explicit net clear opening width (mm), `> 0`. Used for IBC capacity and minimum width checks; falls back to `floor(door_span)` when omitted. |
+| `clear_width_mm` | `i64` (opt) | Explicit net clear opening width (mm), `> 0`. Used for IBC capacity and minimum width checks (IBC 2021 1010.1.1 measures clear width with the door open 90°). When omitted the door span is used only as an **upper bound** (`width_source: "door_span_upper_bound"`): capacity can then fail (the span is already too small) but never pass, so it reports `undecided` and the warning `CLEAR_WIDTH_UNKNOWN`. |
 | `exit` | `object` (opt) | Only valid on exterior doors (`rooms` contains `"OUT"`). `{"kind": "public_way" \| "court" \| "yard" \| "roof", "discharge_to_public_way": bool (opt)}`. A `court`/`yard`/`roof` door is NOT an exit unless `discharge_to_public_way: true` is explicitly asserted. |
 
 ### `stairs[]`
@@ -184,6 +185,6 @@ Invoke via CLI (`strata-l0 --diff rev_a_out.json rev_b_out.json`) or `compile({"
   - `LOST_EXTERIOR` — a room lost its exterior route (`hops -> null`).
   - `HOST_CHANGED` — ONLY when a wall belonging to an `exit_enclosure` room changed host. Non-enclosure partition re-hosts are reported under `advisory_codes`.
   - `SEPARATION_VIOLATION` — fire/STC separation status regressed (`pass` or absent -> `fail`).
-  - IBC regression flips (`pass -> fail` or `pass -> undecided`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `DEAD_END_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
+  - IBC regression flips (`pass -> fail`, `pass -> undecided`, or `undecided -> fail`) or a room losing an accessible exit below its storey's required exit count: `LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `DEAD_END_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`.
 - **Advisory codes (`issue_gate_blocked` stays `false`):**
-  - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (failure already present in `before`), `SEPARATION_PREEXISTING_FAILURE`.
+  - `HOST_CHANGED` (non-enclosure walls), `HOP_INCREASE`, `IBC_PREEXISTING_FAILURE` (`fail -> fail` or `undecided -> undecided`), `SEPARATION_PREEXISTING_FAILURE`.

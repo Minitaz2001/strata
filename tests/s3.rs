@@ -263,7 +263,10 @@ fn ibc_common_path_two_way_block_remoteness_load_and_capacity() {
     assert_eq!(l1["predicates"]["exits"], "pass");
     // capacity: door widths from an explicit clear width (700 mm) or the span (1000 mm)
     let srcs: Vec<&V> = l1["exits"].as_array().unwrap().iter().map(|e| &e["doors"][0]["width_source"]).collect();
-    assert!(srcs.contains(&&json!("clear_width_mm")) && srcs.contains(&&json!("door_span")));
+    assert!(srcs.contains(&&json!("clear_width_mm")) && srcs.contains(&&json!("door_span_upper_bound")));
+    // CE4: a door span only upper-bounds the IBC 1010.1.1 clear width, so capacity cannot PASS on it
+    assert_eq!(l1["predicates"]["capacity"], "undecided");
+    assert!(out["ibc"]["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("CLEAR_WIDTH_UNKNOWN")));
     let narrow = compile(&corridor_doc(true, json!({"min_exit_door_clear_width_mm": 813})), false).unwrap();
     let n1 = storey_of(&narrow, "L1");
     assert_eq!(n1["predicates"]["capacity"], "fail");

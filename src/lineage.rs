@@ -155,7 +155,10 @@ fn ibc_gate(a: &V, b: &V) -> (Vec<V>, Vec<V>, Set<String>) {
             }
             let va = sa.and_then(|x| x["predicates"][p].as_str()).unwrap_or("absent");
             let rec = json!({"code": code_of(p), "storey": sid, "predicate": p, "before": va, "after": vb});
-            if va == "fail" || va == "undecided" {
+            // a regression is any move to a strictly worse verdict: pass/na/absent -> undecided|fail, and
+            // undecided -> fail (a check that could not be proven now provably fails). fail -> fail and
+            // undecided -> undecided are pre-existing.
+            if va == "fail" || (va == "undecided" && vb == "undecided") {
                 pre.push(rec);
             } else {
                 codes.insert(code_of(p).to_string());
