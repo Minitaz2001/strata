@@ -442,7 +442,43 @@ def main():
                 cl["hi"] = max(cl["hi"], t14_cert["node_hi"][cl["node"]])
             break
     assert cert_checker.verify_document(t14_doc, raw_input=wide_hole_doc())[0] is False, "tamper T14 (forged shortcut exit anchor vs --input) accepted"
-    print(f"OK 12: L0.8 airtight certificates (wide_hole 0mm [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m, 305mm [{wcc305['lo_m']:.6f}, {wcc305['hi_m']:.6f}] m) + --input + 14/14 tamper rejections")
+
+    # T15: spoof pinched_unreachable_components to soak up omitted F_c area on a reachable 305mm room -> rejected
+    t15 = json.loads(json.dumps(wide_cert_305))
+    t15["pinched_unreachable_components"] = [{
+        "room": "R", "storey": "L1", "component": 1,
+        "fc_area2_2x_rat": ["1000", "1"],
+        "fc_boundary_loops_2x_rat": [],
+    }]
+    assert cert_checker.verify_certificate(t15)[0] is False, "tamper T15 (spoofed pinched_unreachable_components) accepted"
+
+    # T16: spoof empty_fc_rooms to hide a non-empty room from continuous_claims -> rejected
+    t16 = json.loads(json.dumps(wide_cert_305))
+    t16["continuous_claims"] = []
+    t16["empty_fc_rooms"] = ["R"]
+    assert cert_checker.verify_certificate(t16)[0] is False, "tamper T16 (spoofed empty_fc_rooms on non-empty room) accepted"
+
+    # Also verify a genuine pinched dumbbell room at 305 mm passes check_certificate.py with valid pinched component
+    dumb_doc = {
+        "schema": "building/1",
+        "vertices": {
+            "v0": [0, 0], "v1": [3000, 0], "v2": [3000, 1000], "v3": [5000, 1000],
+            "v4": [5000, 0], "v5": [8000, 0], "v6": [8000, 3000], "v7": [5000, 3000],
+            "v8": [5000, 1500], "v9": [3000, 1500], "v10": [3000, 3000], "v11": [0, 3000],
+            "x0": [0, 1000], "x1": [0, 2000],
+        },
+        "storeys": [{
+            "id": "L1", "z_mm": 0, "height_mm": 3000,
+            "rooms": [{"id": "Dumbbell", "loop": ["v0","v1","v2","v3","v4","v5","v6","v7","v8","v9","v10","v11"], "egress_sources": [[1000, 1000]]}],
+            "doors": [{"id": "X", "a": "x0", "b": "x1", "height": 2100, "rooms": ["Dumbbell", "OUT"]}],
+        }],
+        "egress": {"clearance_mm": 305},
+        "certificates": True,
+    }
+    dumb_out = run_strata(dumb_doc)
+    ok_d, logs_d = cert_checker.verify_document(dumb_out, raw_input=dumb_doc)
+    assert ok_d and len(dumb_out["certificates"]["building_egress"]["pinched_unreachable_components"]) == 1, (ok_d, logs_d)
+    print(f"OK 12: L0.8 airtight certificates (wide_hole 0mm [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m, 305mm [{wcc305['lo_m']:.6f}, {wcc305['hi_m']:.6f}] m) + --input + pinched dumbbell + 16/16 tamper rejections")
 
     # 13. L0.7 IFCX export (--ifcx CLI & "ifcx": true) + fire-separation matrix & diff gate
     bk_path = ROOT / "fixtures" / "brooklyn_walkup.json"

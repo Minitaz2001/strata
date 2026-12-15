@@ -1174,16 +1174,86 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
             claimed_rooms.add(rkey)
             area_by_room[rkey] = area_by_room.get(rkey, Fraction(0)) + a2
 
-        # Add pinched unreachable components if present
+        # Add pinched unreachable components if present, validating their exact geometry & unreachability
         pinched = cert.get("pinched_unreachable_components", [])
         if not isinstance(pinched, list):
             return False, "pinched_unreachable_components must be a list"
-        for pc in pinched:
+        if pinched and clearance_mm == 0:
+            return False, "pinched_unreachable_components cannot be non-empty at clearance_mm == 0"
+        for pi_idx, pc in enumerate(pinched):
+            if not isinstance(pc, dict):
+                return False, f"pinched_unreachable_components[{pi_idx}] is not an object"
             rkey = (pc.get("room"), pc.get("storey"))
-            pa2 = _to_frac(pc.get("fc_area2_2x_rat"))
+            if rkey not in room_region_map:
+                return False, f"pinched_unreachable_components[{pi_idx}] unknown room {rkey}"
+            try:
+                pa2 = _to_frac(pc.get("fc_area2_2x_rat"))
+            except Exception as e:
+                return False, f"pinched_unreachable_components[{pi_idx}] bad fc_area2_2x_rat: {e}"
+            if pa2 <= 0:
+                return False, f"pinched_unreachable_components[{pi_idx}] non-positive area"
+            raw_ploops = pc.get("fc_boundary_loops_2x_rat")
+            if not isinstance(raw_ploops, list) or not raw_ploops:
+                return False, f"pinched_unreachable_components[{pi_idx}] missing fc_boundary_loops_2x_rat"
+            outer_2x, holes_2x = room_region_map[rkey]
+            if rkey not in obs_cache:
+                obs_cache[rkey] = _clearance_obstacles_2x(outer_2x, holes_2x, clearance_mm)
+            obs_2x = obs_cache[rkey]
+            outer_r = [(Fraction(x), Fraction(y)) for x, y in outer_2x]
+            holes_r = [[(Fraction(x), Fraction(y)) for x, y in h] for h in holes_2x]
+            obs_r = [[(Fraction(x), Fraction(y)) for x, y in o] for o in obs_2x]
+            allowed_segs: list[tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction]]] = []
+            for ring in [outer_2x] + holes_2x + obs_2x:
+                for i in range(len(ring)):
+                    a, b = ring[i], ring[(i + 1) % len(ring)]
+                    allowed_segs.append(((Fraction(a[0]), Fraction(a[1])), (Fraction(b[0]), Fraction(b[1]))))
+            ploops_r: list[list[tuple[Fraction, Fraction]]] = []
+            for lp in raw_ploops:
+                if not isinstance(lp, list) or len(lp) < 3:
+                    return False, f"pinched_unreachable_components[{pi_idx}] bad loop"
+                try:
+                    rpts = [_to_rpt(p) for p in lp]
+                except Exception as e:
+                    return False, f"pinched_unreachable_components[{pi_idx}] bad point: {e}"
+                for i in range(len(rpts)):
+                    a, b = rpts[i], rpts[(i + 1) % len(rpts)]
+                    if a == b:
+                        return False, f"pinched_unreachable_components[{pi_idx}] zero-length edge"
+                    mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                    if not _in_region_r(mid, outer_r, holes_r) or any(_pt_status_r(mid, o) == 1 for o in obs_r):
+                        return False, f"pinched_unreachable_components[{pi_idx}] edge outside F_c"
+                    if not any(_on_seg_r(sa, sb, a) and _on_seg_r(sa, sb, b) for sa, sb in allowed_segs):
+                        return False, f"pinched_unreachable_components[{pi_idx}] edge not on d(R) U d(O_e)"
+                ploops_r.append(rpts)
+            if sum((_area2_r(lp) for lp in ploops_r), Fraction(0)) != pa2:
+                return False, f"pinched_unreachable_components[{pi_idx}] loop area != fc_area2_2x_rat"
+            # Verify no reachable graph node of this room lies inside the claimed unreachable component
+            p_outers = [lp for lp in ploops_r if _area2_r(lp) > 0]
+            p_holes = [list(reversed(lp)) for lp in ploops_r if _area2_r(lp) < 0]
+            for uid, nd in enumerate(nodes):
+                if nd.get("room") == rkey[0] and nd.get("storey") == rkey[1] and node_hi[uid] is not None and pts[uid] is not None:
+                    npt = (Fraction(pts[uid][0]), Fraction(pts[uid][1]))
+                    if any(_pt_status_r(npt, po) >= 0 for po in p_outers) and all(_pt_status_r(npt, ph) != 1 for ph in p_holes):
+                        return False, f"pinched_unreachable_components[{pi_idx}] contains reachable node {uid}"
             area_by_room[rkey] = area_by_room.get(rkey, Fraction(0)) + pa2
 
-        empty_rooms = set(cert.get("empty_fc_rooms", []))
+        raw_empty = cert.get("empty_fc_rooms", [])
+        if not isinstance(raw_empty, list) or not all(isinstance(x, str) for x in raw_empty):
+            return False, "empty_fc_rooms must be a list of room names"
+        if raw_empty and clearance_mm == 0:
+            return False, "empty_fc_rooms cannot be non-empty at clearance_mm == 0"
+        empty_rooms = set(raw_empty)
+        for er in empty_rooms:
+            matched = [rk for rk in room_region_map if rk[0] == er]
+            if not matched:
+                return False, f"empty_fc_rooms entry {er!r} missing from room_regions"
+            for rkey in matched:
+                outer_2x, holes_2x = room_region_map[rkey]
+                if rkey not in obs_cache:
+                    obs_cache[rkey] = _clearance_obstacles_2x(outer_2x, holes_2x, clearance_mm)
+                if _exact_fc_area2_rat(outer_2x, holes_2x, obs_cache[rkey]) != 0:
+                    return False, f"empty_fc_rooms entry {er!r} actually has positive F_c area"
+
         for cl in claims:
             rkey = (cl.get("room"), cl.get("storey"))
             if cl.get("room") not in empty_rooms and rkey not in claimed_rooms:
