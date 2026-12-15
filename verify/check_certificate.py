@@ -321,6 +321,8 @@ def _verify_continuous_claim(
 
     outer_t = [(p[0], p[1]) for p in outer_2x]
     holes_t = [[(p[0], p[1]) for p in h] for h in holes_2x]
+    if _area2(outer_t) <= 0 or any(_area2(h) <= 0 for h in holes_t):
+        return False, f"continuous claim {room} outer/hole rings must be strictly CCW"
     expected_area2_2x = _area2(outer_t) - sum(_area2(h) for h in holes_t)
     if expected_area2_2x <= 0 or expected_area2_2x * (sub_scale * sub_scale) != room_area2_sub:
         return False, f"continuous claim {room} room_area2_sub does not match polygon area"
@@ -383,6 +385,40 @@ def _verify_continuous_claim(
     holes2 = [[(p[0] * 2, p[1] * 2) for p in h] for h in holes_sub]
     all_rings = [outer_sub] + holes_sub
 
+    # Exact 1-chain boundary equality d(sum T_i) - d(R) == 0 on canonical primitive integer lines.
+    # Because every leaf T_i is strictly CCW (indicator >= 0), exact boundary cancellation proves
+    # by Stokes/Green's theorem that sum 1_{int(T_i)} == 1_{int(R)} a.e.: zero overlap, zero gaps,
+    # zero spillover outside R or into holes, even across bisection T-junctions.
+    chain_events: dict[tuple[int, int, int, int], int] = {}
+
+    def _add_chain_seg(pa: tuple[int, int], pb: tuple[int, int], weight: int) -> None:
+        dx = pb[0] - pa[0]
+        dy = pb[1] - pa[1]
+        if dx == 0 and dy == 0:
+            return
+        g = math.gcd(abs(dx), abs(dy))
+        tx, ty = dx // g, dy // g
+        if tx > 0 or (tx == 0 and ty > 0):
+            ux, uy, sgn = tx, ty, 1
+        else:
+            ux, uy, sgn = -tx, -ty, -1
+        c = ux * pa[1] - uy * pa[0]
+        ta = ux * pa[0] + uy * pa[1]
+        tb = ux * pb[0] + uy * pb[1]
+        t0, t1 = (ta, tb) if ta < tb else (tb, ta)
+        delta = weight * sgn
+        k0 = (ux, uy, c, t0)
+        k1 = (ux, uy, c, t1)
+        chain_events[k0] = chain_events.get(k0, 0) + delta
+        chain_events[k1] = chain_events.get(k1, 0) - delta
+
+    for ri in range(len(outer_sub)):
+        _add_chain_seg(outer_sub[ri], outer_sub[(ri + 1) % len(outer_sub)], -1)
+    for h in holes_sub:
+        for ri in range(len(h)):
+            # Hole boundary of room is CW, so subtracting CW is adding CCW (+1)
+            _add_chain_seg(h[ri], h[(ri + 1) % len(h)], 1)
+
     nv = len(v_pts)
     total_area2 = 0
     for li, lf in enumerate(leaves):
@@ -395,6 +431,9 @@ def _verify_continuous_claim(
         if a2 <= 0:
             return False, f"continuous claim {room} leaf {li} non-CCW (area2={a2})"
         total_area2 += a2
+        _add_chain_seg(p0, p1, 1)
+        _add_chain_seg(p1, p2, 1)
+        _add_chain_seg(p2, p0, 1)
 
         c3 = (p0[0] + p1[0] + p2[0], p0[1] + p1[1] + p2[1])
         if not _in_region(c3, outer3, holes3):
@@ -424,6 +463,9 @@ def _verify_continuous_claim(
 
     if total_area2 != room_area2_sub:
         return False, f"continuous claim {room} area sum {total_area2} != room_area2_sub {room_area2_sub}"
+    for key, val in chain_events.items():
+        if val != 0:
+            return False, f"continuous claim {room} 1-chain boundary mismatch at {key}: net={val} (overlap or uncovered gap)"
 
     return True, f"{room} [{lo_c}, {hi_c}] ({len(leaves)} leaves)"
 

@@ -1035,11 +1035,34 @@ function verifyCertJS(cert) {
       }
       if (cc.lo > maxVLo) errs.push(`cont lo > max v.lo ${cc.room}`);
       let areaSum = 0n;
+      const chain = new Map();
+      const gcdB = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b !== 0n) { const t = a % b; a = b; b = t; } return a; };
+      const addChainSeg = (pa, pb, w) => {
+        const dx = BigInt(pb[0]) - BigInt(pa[0]), dy = BigInt(pb[1]) - BigInt(pa[1]);
+        if (dx === 0n && dy === 0n) return;
+        const g = gcdB(dx, dy), tx = dx / g, ty = dy / g;
+        let ux = tx, uy = ty, sgn = 1;
+        if (tx < 0n || (tx === 0n && ty < 0n)) { ux = -tx; uy = -ty; sgn = -1; }
+        const c = ux * BigInt(pa[1]) - uy * BigInt(pa[0]);
+        const ta = ux * BigInt(pa[0]) + uy * BigInt(pa[1]), tb = ux * BigInt(pb[0]) + uy * BigInt(pb[1]);
+        const t0 = ta < tb ? ta : tb, t1 = ta < tb ? tb : ta;
+        const d = w * sgn, k0 = `${ux},${uy},${c},${t0}`, k1 = `${ux},${uy},${c},${t1}`;
+        chain.set(k0, (chain.get(k0) || 0) + d);
+        chain.set(k1, (chain.get(k1) || 0) - d);
+      };
+      const sB = BigInt(s);
+      const outerS = (cc.outer_2x_mm || []).map((p) => [BigInt(p[0]) * sB, BigInt(p[1]) * sB]);
+      for (let i = 0; i < outerS.length; i++) addChainSeg(outerS[i], outerS[(i + 1) % outerS.length], -1);
+      for (const h of (cc.holes_2x_mm || [])) {
+        const hs = h.map((p) => [BigInt(p[0]) * sB, BigInt(p[1]) * sB]);
+        for (let i = 0; i < hs.length; i++) addChainSeg(hs[i], hs[(i + 1) % hs.length], 1);
+      }
       for (const lf of lfs) {
         const p0 = vs[lf[0]].pt_sub, p1 = vs[lf[1]].pt_sub, p2 = vs[lf[2]].pt_sub;
         const a2 = (BigInt(p1[0]) - BigInt(p0[0])) * (BigInt(p2[1]) - BigInt(p0[1])) - (BigInt(p1[1]) - BigInt(p0[1])) * (BigInt(p2[0]) - BigInt(p0[0]));
         if (a2 <= 0n) { errs.push(`non-CCW leaf ${cc.room}`); break; }
         areaSum += a2;
+        addChainSeg(p0, p1, 1); addChainSeg(p1, p2, 1); addChainSeg(p2, p0, 1);
         const tri = [p0, p1, p2];
         let uTri = Infinity;
         for (let i = 0; i < 3; i++) {
@@ -1051,6 +1074,7 @@ function verifyCertJS(cert) {
       }
       const expArea = BigInt(cc.room_area2_sub_str != null ? cc.room_area2_sub_str : cc.room_area2_sub);
       if (areaSum !== expArea) errs.push(`cont area mismatch ${cc.room}`);
+      for (const v of chain.values()) if (v !== 0) { errs.push(`cont 1-chain overlap/gap ${cc.room}`); break; }
       totalLeaves += lfs.length;
     }
   }

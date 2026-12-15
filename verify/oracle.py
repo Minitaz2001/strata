@@ -375,7 +375,24 @@ def main():
             v["witness_wh"] -= 1
             break
     assert cert_checker.verify_certificate(t9)[0] is False, "tamper T9 (forged vertex witness) accepted"
-    print(f"OK 12: proof-carrying travel certificates + L0.7 continuous cover (wide_hole [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m) + 9/9 tamper rejections")
+
+    # T10: area-preserving overlap/gap forgery (replace one leaf with an equal-area copy of another) -> rejected by 1-chain d(sum T) == d(R)
+    t10 = json.loads(json.dumps(wide_cert))
+    cc10 = t10["continuous_claims"][0]
+    vs10 = cc10["vertices"]
+    by_a2 = {}
+    swapped = False
+    for idx, lf in enumerate(cc10["leaves"]):
+        p0, p1, p2 = vs10[lf[0]]["pt_sub"], vs10[lf[1]]["pt_sub"], vs10[lf[2]]["pt_sub"]
+        a2 = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+        if a2 in by_a2:
+            cc10["leaves"][idx] = list(cc10["leaves"][by_a2[a2]])
+            swapped = True
+            break
+        by_a2[a2] = idx
+    assert swapped, "could not construct equal-area duplicate leaf tamper T10"
+    assert cert_checker.verify_certificate(t10)[0] is False, "tamper T10 (equal-area overlap/gap forgery) accepted"
+    print(f"OK 12: proof-carrying travel certificates + L0.7 continuous cover (wide_hole [{wcc['lo_m']:.6f}, {wcc['hi_m']:.6f}] m) + 10/10 tamper rejections")
 
     # 13. L0.7 IFCX export (--ifcx CLI & "ifcx": true) + fire-separation matrix & diff gate
     bk_path = ROOT / "fixtures" / "brooklyn_walkup.json"
