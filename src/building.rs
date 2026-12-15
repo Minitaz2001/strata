@@ -1342,6 +1342,7 @@ pub fn compile(doc: &V) -> Res<V> {
     // Compile each storey in ascending elevation order; enforce contiguous stacking z_{k+1} == z_k + h_k
     let mut compiled: Vec<StoreyCompiled> = Vec::with_capacity(storeys_arr.len());
     let mut global_room_ids: Vec<String> = vec!["OUT".into()];
+    let mut global_seen: Set<String> = Set::from(["OUT".to_string()]);
     let mut global_room_temps: Vec<Option<f64>> = vec![None];
     let mut global_room_watts: Vec<f64> = vec![0.0];
 
@@ -1359,7 +1360,7 @@ pub fn compile(doc: &V) -> Res<V> {
         }
         // Check globally unique room IDs across storeys
         for (ri, rid) in sc.room_ids.iter().enumerate() {
-            if global_room_ids.contains(rid) {
+            if !global_seen.insert(rid.clone()) {
                 return Err(format!("DUPLICATE_GLOBAL_ROOM {rid}"));
             }
             global_room_ids.push(rid.clone());
@@ -1421,12 +1422,9 @@ pub fn compile(doc: &V) -> Res<V> {
     }
 
     // Building-wide circulation (all storey doors + vertical stair/connector links)
-    let id_to_idx = |id: &str| -> Res<usize> {
-        global_room_ids
-            .iter()
-            .position(|x| x == id)
-            .ok_or_else(|| format!("UNKNOWN_BUILDING_ROOM {id}"))
-    };
+    // L0.6: map lookups instead of O(N) position() scans (same indices, same errors)
+    let id_index: Map<&str, usize> = global_room_ids.iter().enumerate().map(|(i, x)| (x.as_str(), i)).collect();
+    let id_to_idx = |id: &str| -> Res<usize> { id_index.get(id).copied().ok_or_else(|| format!("UNKNOWN_BUILDING_ROOM {id}")) };
     let n_global = global_room_ids.len();
     let mut g_adj = vec![Vec::new(); n_global];
     let mut g_edges: Vec<(usize, usize)> = Vec::new();

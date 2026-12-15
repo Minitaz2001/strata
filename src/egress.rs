@@ -11,7 +11,7 @@
 //! - Honest metric reporting: visibility edges are exact-predicate verified; path lengths are
 //!   f64 sums of square roots with an explicit rounding bound `eps_bound_m` and `clearance_mm: 0`.
 
-use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, on_seg128, proper_cross128, BigInt, BigRat, Pt};
+use crate::num::{cross128, floor_div128, gcd128, isqrt128, len_from_sq, proper_cross128, Pt};
 use crate::slab::{point_in_ring_int, validate_room_region, PtLoc, RoomRegion};
 use serde_json::{json, Value as V};
 use std::cmp::Ordering;
@@ -19,37 +19,48 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set, BinaryHeap};
 
 type Res<T> = Result<T, String>;
 
-fn point_status_rat(mx: &BigRat, my: &BigRat, ring: &[Pt]) -> PtLoc {
+// ---------------------------------------------------------------------------------------------
+// L0.6 exact visibility predicate (i128, no allocation per test point).
+//
+// Every point the regularized visibility test evaluates is either a ring vertex, an input
+// endpoint, or the midpoint of two lattice points that are consecutive along the segment, so it is
+// a HALF-lattice point: 2M = A + B is integral. All point/side tests below therefore take the
+// doubled point `m2 = 2M` and double the ring vertices inline. Bit budget: ring and query
+// coordinates |x| < 2^22 (egress already works in 2x mm, |x| <= 2e6), doubled < 2^23, so
+// crosses of doubled points < 2^48; direction vectors are < 2^48 (pinch bisectors), crosses with
+// edge vectors < 2^72. The L0.5 BigRat version (`bigrat_reference`) is kept and differentially
+// tested against this one; the 1e-9 rational nudges it used become exact local sector tests.
+// ---------------------------------------------------------------------------------------------
+
+#[inline]
+fn dbl(p: Pt) -> Pt {
+    [2 * p[0], 2 * p[1]]
+}
+
+#[inline]
+fn vsub(a: Pt, b: Pt) -> (i128, i128) {
+    (a[0] as i128 - b[0] as i128, a[1] as i128 - b[1] as i128)
+}
+
+#[inline]
+fn xcross(a: (i128, i128), b: (i128, i128)) -> i128 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+/// Exact status of M = m2 / 2 against `ring` (same rule as `point_in_ring_int`: ON first, then
+/// even-odd crossing parity), with the ring doubled inline.
+fn point_in_ring_half(m2: Pt, ring: &[Pt]) -> PtLoc {
     let n = ring.len();
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        let ax = BigRat::from_i128(a[0] as i128);
-        let ay = BigRat::from_i128(a[1] as i128);
-        let bx = BigRat::from_i128(b[0] as i128);
-        let by = BigRat::from_i128(b[1] as i128);
-        let c = &(&(&bx - &ax) * &(my - &ay)) - &(&(&by - &ay) * &(mx - &ax));
-        if c.is_zero() {
-            let minx = if ax <= bx { &ax } else { &bx };
-            let maxx = if ax >= bx { &ax } else { &bx };
-            let miny = if ay <= by { &ay } else { &by };
-            let maxy = if ay >= by { &ay } else { &by };
-            if mx >= minx && mx <= maxx && my >= miny && my <= maxy {
-                return PtLoc::On;
-            }
-        }
-    }
     let mut odd = false;
     for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        let ay = BigRat::from_i128(a[1] as i128);
-        let by = BigRat::from_i128(b[1] as i128);
-        if (&ay > my) != (&by > my) {
-            let ax = BigRat::from_i128(a[0] as i128);
-            let bx = BigRat::from_i128(b[0] as i128);
-            let x_int = &ax + &(&(&(my - &ay) * &(&bx - &ax)) / &(&by - &ay));
-            if mx < &x_int {
+        let a = dbl(ring[i]);
+        let b = dbl(ring[(i + 1) % n]);
+        if a[0].min(b[0]) <= m2[0] && m2[0] <= a[0].max(b[0]) && a[1].min(b[1]) <= m2[1] && m2[1] <= a[1].max(b[1]) && cross128(a, b, m2) == 0 {
+            return PtLoc::On;
+        }
+        if (a[1] > m2[1]) != (b[1] > m2[1]) {
+            let c = cross128(a, b, m2);
+            if (c > 0) == (b[1] > a[1]) {
                 odd = !odd;
             }
         }
@@ -57,57 +68,91 @@ fn point_status_rat(mx: &BigRat, my: &BigRat, ring: &[Pt]) -> PtLoc {
     if odd { PtLoc::In } else { PtLoc::Out }
 }
 
-/// Checks whether a ray from point `v` in direction `(dx, dy)` immediately enters `int(F)`.
-/// Uses exact angular sector check around all boundary edges incident to `v` (if `v` is on a
-/// boundary) or exact point-in-interior test if `v` is not on any edge.
-fn ray_enters_interior(v: Pt, dx: i128, dy: i128, outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
-    // Choose a tiny exact rational step epsilon strictly smaller than distance to any non-incident edge.
-    // Exact safe bound: for integer coords in [-1e6, 1e6], minimum nonzero point-to-line distance is
-    // >= 1 / sqrt(2*(2e6)^2) > 1e-7. So eps = 1 / (10^9 * max(|dx|,|dy|,1)) is guaranteed strictly
-    // inside the local infinitesimal neighborhood of v!
-    let scale = dx.abs().max(dy.abs()).max(1);
-    let den = BigInt::from_i128(1_000_000_000i128 * scale);
-    let sx = &BigRat::from_i128(v[0] as i128) + &BigRat::new(BigInt::from_i128(dx), den.clone());
-    let sy = &BigRat::from_i128(v[1] as i128) + &BigRat::new(BigInt::from_i128(dy), den);
-    point_status_rat(&sx, &sy, outer) == PtLoc::In
-        && holes.iter().all(|h| point_status_rat(&sx, &sy, h) == PtLoc::Out)
+fn ring_is_ccw(ring: &[Pt]) -> bool {
+    let n = ring.len();
+    let mut a2 = 0i128;
+    for i in 0..n {
+        let (p, q) = (ring[i], ring[(i + 1) % n]);
+        a2 += p[0] as i128 * q[1] as i128 - q[0] as i128 * p[1] as i128;
+    }
+    a2 > 0
 }
 
-/// Exact r-set check for a midpoint M on segment PQ:
-/// - Strictly inside int(F) -> true.
-/// - ON a boundary edge -> true iff at least ONE infinitesimal normal side of PQ at M lies in int(F)!
-fn midpoint_in_regularized_f(
-    mx: &BigRat,
-    my: &BigRat,
-    dx: i128,
-    dy: i128,
-    outer: &[Pt],
-    holes: &[Vec<Pt>],
-) -> bool {
-    let so = point_status_rat(mx, my, outer);
+/// Status of direction `d` relative to the OPEN sector swept counter-clockwise from ray `s` to ray
+/// `e`: On if `d` points along a bounding ray, In if strictly inside, Out otherwise.
+fn dir_in_ccw_sector(s: (i128, i128), e: (i128, i128), d: (i128, i128)) -> PtLoc {
+    let along = |r: (i128, i128)| xcross(r, d) == 0 && r.0 * d.0 + r.1 * d.1 > 0;
+    if along(s) || along(e) {
+        return PtLoc::On;
+    }
+    let se = xcross(s, e);
+    let inside = if se > 0 {
+        xcross(s, d) > 0 && xcross(d, e) > 0
+    } else if se < 0 {
+        !(xcross(e, d) >= 0 && xcross(d, s) >= 0)
+    } else if s.0 * e.0 + s.1 * e.1 < 0 {
+        xcross(s, d) > 0 // straight vertex: the half-plane left of s
+    } else {
+        false // zero-width spike tip (rejected by ring validation anyway)
+    };
+    if inside { PtLoc::In } else { PtLoc::Out }
+}
+
+/// Exact status of the point M + eps * d (eps -> 0+) against `ring`, M = m2 / 2. Replaces the L0.5
+/// rational nudge `M + d / (1e9 * max|d|)`: that point lies within ~1.5e-9 of M while every ring
+/// feature not through M is at least ~8e-8 away, so the two agree; here the local structure at M
+/// (vertex sector, edge half-plane, or plain point status) is evaluated exactly.
+fn local_status_half(m2: Pt, d: (i128, i128), ring: &[Pt], ccw: bool) -> PtLoc {
+    let n = ring.len();
+    for i in 0..n {
+        let v = dbl(ring[i]);
+        if v == m2 {
+            let next = vsub(dbl(ring[(i + 1) % n]), v);
+            let prev = vsub(dbl(ring[(i + n - 1) % n]), v);
+            return if ccw { dir_in_ccw_sector(next, prev, d) } else { dir_in_ccw_sector(prev, next, d) };
+        }
+    }
+    for i in 0..n {
+        let a = dbl(ring[i]);
+        let b = dbl(ring[(i + 1) % n]);
+        if a[0].min(b[0]) <= m2[0] && m2[0] <= a[0].max(b[0]) && a[1].min(b[1]) <= m2[1] && m2[1] <= a[1].max(b[1]) && cross128(a, b, m2) == 0 {
+            let c = xcross(vsub(b, a), d);
+            return if c == 0 {
+                PtLoc::On
+            } else if (c > 0) == ccw {
+                PtLoc::In
+            } else {
+                PtLoc::Out
+            };
+        }
+    }
+    point_in_ring_half(m2, ring)
+}
+
+/// Exact r-set check for the doubled midpoint m2 of a sub-segment of PQ (direction (dx, dy)):
+/// strictly inside int(F) -> true; ON a boundary edge -> true iff at least one infinitesimal normal
+/// side of PQ at M lies in int(F) (the L0.5 rule, decided exactly).
+fn midpoint_ok_half(m2: Pt, dx: i128, dy: i128, outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
+    let so = point_in_ring_half(m2, outer);
     if so == PtLoc::Out {
         return false;
     }
     let mut on_any = so == PtLoc::On;
     for h in holes {
-        match point_status_rat(mx, my, h) {
+        match point_in_ring_half(m2, h) {
             PtLoc::In => return false,
             PtLoc::On => on_any = true,
             PtLoc::Out => {}
         }
     }
     if !on_any {
-        return true; // strictly in int(F)
+        return true;
     }
-    // M is ON a boundary edge (collinear run along boundary).
-    // Check both normal sides (-dy, dx) and (dy, -dx) at exact infinitesimal step eps.
-    let scale = dx.abs().max(dy.abs()).max(1);
-    let den = BigInt::from_i128(1_000_000_000i128 * scale);
-    for (nx, ny) in [(-dy, dx), (dy, -dx)] {
-        let px = mx + &BigRat::new(BigInt::from_i128(nx), den.clone());
-        let py = my + &BigRat::new(BigInt::from_i128(ny), den.clone());
-        if point_status_rat(&px, &py, outer) == PtLoc::In
-            && holes.iter().all(|h| point_status_rat(&px, &py, h) == PtLoc::Out)
+    let co = ring_is_ccw(outer);
+    let hc: Vec<bool> = holes.iter().map(|h| ring_is_ccw(h)).collect();
+    for nrm in [(-dy, dx), (dy, -dx)] {
+        if local_status_half(m2, nrm, outer, co) == PtLoc::In
+            && holes.iter().zip(&hc).all(|(h, &c)| local_status_half(m2, nrm, h, c) == PtLoc::Out)
         {
             return true;
         }
@@ -115,23 +160,19 @@ fn midpoint_in_regularized_f(
     false
 }
 
-/// Exact combinatorial pinch-vertex guard:
-/// When segment PQ passes through a vertex `v` strictly between P and Q, collect all boundary
-/// half-edges incident to `v` across `outer` and all `holes`. If `v` belongs to >= 2 rings (or has
-/// degree > 2 in boundary edges, e.g. hole-hole or hole-outer corner touch), check whether the
-/// incoming direction `in_dir = (p - v)` and outgoing direction `out_dir = (q - v)` lie in the
-/// SAME open free sector of `int(F)` (sweeping CCW or CW around `v` without crossing a solid/exterior sector).
+/// Exact combinatorial pinch-vertex guard (L0.5 rule): when PQ passes through a ring vertex `v`
+/// strictly between P and Q and `v` carries more than two boundary rays (a vertex shared by two
+/// rings), the incoming ray (P - v) and outgoing ray (Q - v) must lie in the SAME free sector at v.
+/// Rays are collected, as in L0.5, from the rings that have `v` as a vertex; each sector between
+/// consecutive rays is classified by an exact local test of its integer bisector.
 fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
-    // Collect all boundary edge rays leaving v
     let mut rays: Vec<(i128, i128)> = Vec::new();
     let collect = |ring: &[Pt], out: &mut Vec<(i128, i128)>| {
         let n = ring.len();
         for i in 0..n {
             if ring[i] == v {
-                let prev = ring[(i + n - 1) % n];
-                let next = ring[(i + 1) % n];
-                out.push((prev[0] as i128 - v[0] as i128, prev[1] as i128 - v[1] as i128));
-                out.push((next[0] as i128 - v[0] as i128, next[1] as i128 - v[1] as i128));
+                out.push(vsub(ring[(i + n - 1) % n], v));
+                out.push(vsub(ring[(i + 1) % n], v));
             }
         }
     };
@@ -140,30 +181,18 @@ fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]
         collect(h, &mut rays);
     }
     if rays.len() <= 2 {
-        return true; // simple manifold vertex of a single ring; midpoint check suffices
+        return true; // simple manifold vertex of a single ring; the midpoint checks suffice
     }
-
-    // Sort all boundary rays + incoming + outgoing rays cyclically CCW by exact half-plane + cross product
     let half = |d: (i128, i128)| -> u8 {
         if d.1 > 0 || (d.1 == 0 && d.0 > 0) { 0 } else { 1 }
     };
     let cmp_dir = |a: &(i128, i128), b: &(i128, i128)| -> Ordering {
-        let ha = half(*a);
-        let hb = half(*b);
+        let (ha, hb) = (half(*a), half(*b));
         if ha != hb {
             return ha.cmp(&hb);
         }
-        let cr = a.0 * b.1 - a.1 * b.0;
-        if cr > 0 {
-            Ordering::Less
-        } else if cr < 0 {
-            Ordering::Greater
-        } else {
-            Ordering::Equal
-        }
+        0.cmp(&xcross(*a, *b))
     };
-
-    // Deduplicate collinear boundary rays
     rays.sort_by(cmp_dir);
     let mut b_rays: Vec<(i128, i128)> = Vec::new();
     for r in rays {
@@ -171,33 +200,27 @@ fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]
             b_rays.push(r);
         }
     }
-
-    // Classify each angular sector between consecutive boundary rays as FREE (in int(F)) or BLOCKED.
-    // A bisector direction between ray a and ray b (strictly CCW) is tested via `ray_enters_interior`.
     let m = b_rays.len();
+    let v2 = dbl(v);
+    let co = ring_is_ccw(outer);
+    let hc: Vec<bool> = holes.iter().map(|h| ring_is_ccw(h)).collect();
     let mut sector_free = vec![false; m];
     for i in 0..m {
         let a = b_rays[i];
         let b = b_rays[(i + 1) % m];
-        // Construct an exact integer direction strictly between a and b in CCW order.
-        // Scale a and b to comparable magnitude via L1 norm to avoid length bias.
         let la = a.0.abs() + a.1.abs();
         let lb = b.0.abs() + b.1.abs();
-        let cr = a.0 * b.1 - a.1 * b.0;
+        let cr = xcross(a, b);
         let bis = if cr > 0 {
             (a.0 * lb + b.0 * la, a.1 * lb + b.1 * la)
         } else if cr < 0 {
-            // Reflex angle > 180 deg: negate the sum
             (-(a.0 * lb + b.0 * la), -(a.1 * lb + b.1 * la))
         } else {
-            // Opposite rays (180 deg): CCW 90-degree rotation of a
             (-a.1, a.0)
         };
-        sector_free[i] = ray_enters_interior(v, bis.0, bis.1, outer, holes);
+        sector_free[i] = local_status_half(v2, bis, outer, co) == PtLoc::In
+            && holes.iter().zip(&hc).all(|(h, &c)| local_status_half(v2, bis, h, c) == PtLoc::Out);
     }
-
-    // Find which free sector(s) contain incoming ray (p - v) and outgoing ray (q - v).
-    // If a ray coincides with a boundary ray b_rays[i], it is adjacent to sectors (i-1) and i.
     let dir_sectors = |d: (i128, i128)| -> Vec<usize> {
         for i in 0..m {
             if cmp_dir(&b_rays[i], &d) == Ordering::Equal {
@@ -211,91 +234,355 @@ fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]
                 return s;
             }
         }
-        // Strictly between some b_rays[i] and b_rays[(i+1)%m]
         let pos = b_rays.partition_point(|r| cmp_dir(r, &d) == Ordering::Less);
         let sec = if pos == 0 { m - 1 } else { pos - 1 };
         if sector_free[sec] { vec![sec] } else { vec![] }
     };
-
-    let s_in = dir_sectors((p[0] as i128 - v[0] as i128, p[1] as i128 - v[1] as i128));
-    let s_out = dir_sectors((q[0] as i128 - v[0] as i128, q[1] as i128 - v[1] as i128));
-    // Must share a common FREE sector! (Adjacent free sectors without a blocked ray between them
-    // cannot occur because every ray in b_rays is a boundary edge.)
+    let s_in = dir_sectors(vsub(p, v));
+    let s_out = dir_sectors(vsub(q, v));
     s_in.iter().any(|si| s_out.contains(si))
 }
 
-/// Hardened exact-predicate visibility oracle in `cl(int(outer \ union(holes)))`.
+/// Exact-predicate visibility in the regularized closure `cl(int(outer \ union(holes)))`: no proper
+/// crossing with any ring edge, the pinch guard at every ring vertex strictly inside PQ, and the
+/// regularized midpoint test on every open sub-segment between consecutive ring vertices on PQ.
+/// Same decisions as the L0.5 BigRat predicate (`bigrat_reference::segment_visible`), in i128.
 pub fn segment_visible(outer: &[Pt], holes: &[Vec<Pt>], p: Pt, q: Pt) -> bool {
     if p == q {
-        let px = BigRat::from_i128(p[0] as i128);
-        let py = BigRat::from_i128(p[1] as i128);
-        let so = point_status_rat(&px, &py, outer);
-        if so == PtLoc::Out {
+        if point_in_ring_int(p, outer) == PtLoc::Out {
             return false;
         }
-        return holes.iter().all(|h| point_status_rat(&px, &py, h) != PtLoc::In);
+        return holes.iter().all(|h| point_in_ring_int(p, h) != PtLoc::In);
     }
-
-    // 1. Proper crossing check against every boundary edge (exact i128)
-    let all_rings = std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice()));
-    for ring in all_rings.clone() {
-        let n = ring.len();
-        for i in 0..n {
-            if proper_cross128(p, q, ring[i], ring[(i + 1) % n]) {
-                return false;
-            }
-        }
-    }
-
-    // 2. Collect exact parameter values t in [0, 1] where PQ meets any ring vertex
+    let (bx0, bx1) = (p[0].min(q[0]), p[0].max(q[0]));
+    let (by0, by1) = (p[1].min(q[1]), p[1].max(q[1]));
     let dx = q[0] as i128 - p[0] as i128;
     let dy = q[1] as i128 - p[1] as i128;
-    let zero = BigRat::zero();
-    let one = BigRat::from_i128(1);
-    let mut ts: Set<BigRat> = Set::new();
-    let mut interior_hit_verts: Vec<Pt> = Vec::new();
-    ts.insert(zero.clone());
-    ts.insert(one.clone());
-
-    for ring in all_rings {
-        for &v in ring {
-            if on_seg128(p, q, v) {
-                let t = if dx != 0 {
-                    BigRat::new(BigInt::from_i128(v[0] as i128 - p[0] as i128), BigInt::from_i128(dx))
-                } else {
-                    BigRat::new(BigInt::from_i128(v[1] as i128 - p[1] as i128), BigInt::from_i128(dy))
-                };
-                if t > zero && t < one {
-                    interior_hit_verts.push(v);
-                }
-                ts.insert(t);
+    let dd = dx * dx + dy * dy;
+    // 1. proper crossings (an edge whose bbox misses PQ's bbox cannot cross it) and 2. the ring
+    // vertices on PQ, keyed by their exact projection (v - p).(q - p) in [0, |PQ|^2]
+    let mut hits: Vec<(i128, Pt)> = vec![(0, p), (dd, q)];
+    for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice())) {
+        let n = ring.len();
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            if a[0].max(b[0]) < bx0 || a[0].min(b[0]) > bx1 || a[1].max(b[1]) < by0 || a[1].min(b[1]) > by1 {
+                continue;
+            }
+            if proper_cross128(p, q, a, b) {
+                return false;
+            }
+            if bx0 <= a[0] && a[0] <= bx1 && by0 <= a[1] && a[1] <= by1 && cross128(p, q, a) == 0 {
+                hits.push(((a[0] as i128 - p[0] as i128) * dx + (a[1] as i128 - p[1] as i128) * dy, a));
             }
         }
     }
-
-    // 3. Combinatorial pinch-vertex guard on every strictly-interior vertex hit
-    for v in interior_hit_verts {
-        if !pinch_vertex_traversable(v, p, q, outer, holes) {
+    // 3. pinch guard on every ring vertex strictly inside PQ
+    for &(t, v) in &hits[2..] {
+        if t > 0 && t < dd && !pinch_vertex_traversable(v, p, q, outer, holes) {
             return false;
         }
     }
-
-    // 4. Regularized midpoint test on every open subsegment
-    let ts_vec: Vec<BigRat> = ts.into_iter().collect();
-    let two = BigRat::from_i128(2);
-    let px = BigRat::from_i128(p[0] as i128);
-    let py = BigRat::from_i128(p[1] as i128);
-    let rdx = BigRat::from_i128(dx);
-    let rdy = BigRat::from_i128(dy);
-    for w in ts_vec.windows(2) {
-        let tm = &(&w[0] + &w[1]) / &two;
-        let mx = &px + &(&tm * &rdx);
-        let my = &py + &(&tm * &rdy);
-        if !midpoint_in_regularized_f(&mx, &my, dx, dy, outer, holes) {
+    // 4. regularized test at the (half-lattice) midpoint of every open sub-segment
+    hits.sort_unstable_by_key(|h| h.0);
+    hits.dedup_by_key(|h| h.0);
+    for w in hits.windows(2) {
+        let m2 = [w[0].1[0] + w[1].1[0], w[0].1[1] + w[1].1[1]];
+        if !midpoint_ok_half(m2, dx, dy, outer, holes) {
             return false;
         }
     }
     true
+}
+
+/// The L0.5 BigRat visibility predicate, kept verbatim as the reference that the exact i128
+/// predicate above is differentially tested against (`tests/s3.rs`). Not used by the kernel.
+#[doc(hidden)]
+pub mod bigrat_reference {
+    use crate::num::{on_seg128, proper_cross128, BigInt, BigRat, Pt};
+    use crate::slab::PtLoc;
+    use std::cmp::Ordering;
+    use std::collections::BTreeSet as Set;
+
+    fn point_status_rat(mx: &BigRat, my: &BigRat, ring: &[Pt]) -> PtLoc {
+        let n = ring.len();
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[(i + 1) % n];
+            let ax = BigRat::from_i128(a[0] as i128);
+            let ay = BigRat::from_i128(a[1] as i128);
+            let bx = BigRat::from_i128(b[0] as i128);
+            let by = BigRat::from_i128(b[1] as i128);
+            let c = &(&(&bx - &ax) * &(my - &ay)) - &(&(&by - &ay) * &(mx - &ax));
+            if c.is_zero() {
+                let minx = if ax <= bx { &ax } else { &bx };
+                let maxx = if ax >= bx { &ax } else { &bx };
+                let miny = if ay <= by { &ay } else { &by };
+                let maxy = if ay >= by { &ay } else { &by };
+                if mx >= minx && mx <= maxx && my >= miny && my <= maxy {
+                    return PtLoc::On;
+                }
+            }
+        }
+        let mut odd = false;
+        for i in 0..n {
+            let a = ring[i];
+            let b = ring[(i + 1) % n];
+            let ay = BigRat::from_i128(a[1] as i128);
+            let by = BigRat::from_i128(b[1] as i128);
+            if (&ay > my) != (&by > my) {
+                let ax = BigRat::from_i128(a[0] as i128);
+                let bx = BigRat::from_i128(b[0] as i128);
+                let x_int = &ax + &(&(&(my - &ay) * &(&bx - &ax)) / &(&by - &ay));
+                if mx < &x_int {
+                    odd = !odd;
+                }
+            }
+        }
+        if odd { PtLoc::In } else { PtLoc::Out }
+    }
+
+    /// Checks whether a ray from point `v` in direction `(dx, dy)` immediately enters `int(F)`.
+    /// Uses exact angular sector check around all boundary edges incident to `v` (if `v` is on a
+    /// boundary) or exact point-in-interior test if `v` is not on any edge.
+    fn ray_enters_interior(v: Pt, dx: i128, dy: i128, outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
+        // Choose a tiny exact rational step epsilon strictly smaller than distance to any non-incident edge.
+        // Exact safe bound: for integer coords in [-1e6, 1e6], minimum nonzero point-to-line distance is
+        // >= 1 / sqrt(2*(2e6)^2) > 1e-7. So eps = 1 / (10^9 * max(|dx|,|dy|,1)) is guaranteed strictly
+        // inside the local infinitesimal neighborhood of v!
+        let scale = dx.abs().max(dy.abs()).max(1);
+        let den = BigInt::from_i128(1_000_000_000i128 * scale);
+        let sx = &BigRat::from_i128(v[0] as i128) + &BigRat::new(BigInt::from_i128(dx), den.clone());
+        let sy = &BigRat::from_i128(v[1] as i128) + &BigRat::new(BigInt::from_i128(dy), den);
+        point_status_rat(&sx, &sy, outer) == PtLoc::In
+            && holes.iter().all(|h| point_status_rat(&sx, &sy, h) == PtLoc::Out)
+    }
+
+    /// Exact r-set check for a midpoint M on segment PQ:
+    /// - Strictly inside int(F) -> true.
+    /// - ON a boundary edge -> true iff at least ONE infinitesimal normal side of PQ at M lies in int(F)!
+    fn midpoint_in_regularized_f(
+        mx: &BigRat,
+        my: &BigRat,
+        dx: i128,
+        dy: i128,
+        outer: &[Pt],
+        holes: &[Vec<Pt>],
+    ) -> bool {
+        let so = point_status_rat(mx, my, outer);
+        if so == PtLoc::Out {
+            return false;
+        }
+        let mut on_any = so == PtLoc::On;
+        for h in holes {
+            match point_status_rat(mx, my, h) {
+                PtLoc::In => return false,
+                PtLoc::On => on_any = true,
+                PtLoc::Out => {}
+            }
+        }
+        if !on_any {
+            return true; // strictly in int(F)
+        }
+        // M is ON a boundary edge (collinear run along boundary).
+        // Check both normal sides (-dy, dx) and (dy, -dx) at exact infinitesimal step eps.
+        let scale = dx.abs().max(dy.abs()).max(1);
+        let den = BigInt::from_i128(1_000_000_000i128 * scale);
+        for (nx, ny) in [(-dy, dx), (dy, -dx)] {
+            let px = mx + &BigRat::new(BigInt::from_i128(nx), den.clone());
+            let py = my + &BigRat::new(BigInt::from_i128(ny), den.clone());
+            if point_status_rat(&px, &py, outer) == PtLoc::In
+                && holes.iter().all(|h| point_status_rat(&px, &py, h) == PtLoc::Out)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Exact combinatorial pinch-vertex guard:
+    /// When segment PQ passes through a vertex `v` strictly between P and Q, collect all boundary
+    /// half-edges incident to `v` across `outer` and all `holes`. If `v` belongs to >= 2 rings (or has
+    /// degree > 2 in boundary edges, e.g. hole-hole or hole-outer corner touch), check whether the
+    /// incoming direction `in_dir = (p - v)` and outgoing direction `out_dir = (q - v)` lie in the
+    /// SAME open free sector of `int(F)` (sweeping CCW or CW around `v` without crossing a solid/exterior sector).
+    fn pinch_vertex_traversable(v: Pt, p: Pt, q: Pt, outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
+        // Collect all boundary edge rays leaving v
+        let mut rays: Vec<(i128, i128)> = Vec::new();
+        let collect = |ring: &[Pt], out: &mut Vec<(i128, i128)>| {
+            let n = ring.len();
+            for i in 0..n {
+                if ring[i] == v {
+                    let prev = ring[(i + n - 1) % n];
+                    let next = ring[(i + 1) % n];
+                    out.push((prev[0] as i128 - v[0] as i128, prev[1] as i128 - v[1] as i128));
+                    out.push((next[0] as i128 - v[0] as i128, next[1] as i128 - v[1] as i128));
+                }
+            }
+        };
+        collect(outer, &mut rays);
+        for h in holes {
+            collect(h, &mut rays);
+        }
+        if rays.len() <= 2 {
+            return true; // simple manifold vertex of a single ring; midpoint check suffices
+        }
+
+        // Sort all boundary rays + incoming + outgoing rays cyclically CCW by exact half-plane + cross product
+        let half = |d: (i128, i128)| -> u8 {
+            if d.1 > 0 || (d.1 == 0 && d.0 > 0) { 0 } else { 1 }
+        };
+        let cmp_dir = |a: &(i128, i128), b: &(i128, i128)| -> Ordering {
+            let ha = half(*a);
+            let hb = half(*b);
+            if ha != hb {
+                return ha.cmp(&hb);
+            }
+            let cr = a.0 * b.1 - a.1 * b.0;
+            if cr > 0 {
+                Ordering::Less
+            } else if cr < 0 {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        };
+
+        // Deduplicate collinear boundary rays
+        rays.sort_by(cmp_dir);
+        let mut b_rays: Vec<(i128, i128)> = Vec::new();
+        for r in rays {
+            if b_rays.last().map_or(true, |last| cmp_dir(last, &r) != Ordering::Equal) {
+                b_rays.push(r);
+            }
+        }
+
+        // Classify each angular sector between consecutive boundary rays as FREE (in int(F)) or BLOCKED.
+        // A bisector direction between ray a and ray b (strictly CCW) is tested via `ray_enters_interior`.
+        let m = b_rays.len();
+        let mut sector_free = vec![false; m];
+        for i in 0..m {
+            let a = b_rays[i];
+            let b = b_rays[(i + 1) % m];
+            // Construct an exact integer direction strictly between a and b in CCW order.
+            // Scale a and b to comparable magnitude via L1 norm to avoid length bias.
+            let la = a.0.abs() + a.1.abs();
+            let lb = b.0.abs() + b.1.abs();
+            let cr = a.0 * b.1 - a.1 * b.0;
+            let bis = if cr > 0 {
+                (a.0 * lb + b.0 * la, a.1 * lb + b.1 * la)
+            } else if cr < 0 {
+                // Reflex angle > 180 deg: negate the sum
+                (-(a.0 * lb + b.0 * la), -(a.1 * lb + b.1 * la))
+            } else {
+                // Opposite rays (180 deg): CCW 90-degree rotation of a
+                (-a.1, a.0)
+            };
+            sector_free[i] = ray_enters_interior(v, bis.0, bis.1, outer, holes);
+        }
+
+        // Find which free sector(s) contain incoming ray (p - v) and outgoing ray (q - v).
+        // If a ray coincides with a boundary ray b_rays[i], it is adjacent to sectors (i-1) and i.
+        let dir_sectors = |d: (i128, i128)| -> Vec<usize> {
+            for i in 0..m {
+                if cmp_dir(&b_rays[i], &d) == Ordering::Equal {
+                    let mut s = Vec::new();
+                    if sector_free[(i + m - 1) % m] {
+                        s.push((i + m - 1) % m);
+                    }
+                    if sector_free[i] {
+                        s.push(i);
+                    }
+                    return s;
+                }
+            }
+            // Strictly between some b_rays[i] and b_rays[(i+1)%m]
+            let pos = b_rays.partition_point(|r| cmp_dir(r, &d) == Ordering::Less);
+            let sec = if pos == 0 { m - 1 } else { pos - 1 };
+            if sector_free[sec] { vec![sec] } else { vec![] }
+        };
+
+        let s_in = dir_sectors((p[0] as i128 - v[0] as i128, p[1] as i128 - v[1] as i128));
+        let s_out = dir_sectors((q[0] as i128 - v[0] as i128, q[1] as i128 - v[1] as i128));
+        // Must share a common FREE sector! (Adjacent free sectors without a blocked ray between them
+        // cannot occur because every ray in b_rays is a boundary edge.)
+        s_in.iter().any(|si| s_out.contains(si))
+    }
+
+    /// Hardened exact-predicate visibility oracle in `cl(int(outer \ union(holes)))`.
+    pub fn segment_visible(outer: &[Pt], holes: &[Vec<Pt>], p: Pt, q: Pt) -> bool {
+        if p == q {
+            let px = BigRat::from_i128(p[0] as i128);
+            let py = BigRat::from_i128(p[1] as i128);
+            let so = point_status_rat(&px, &py, outer);
+            if so == PtLoc::Out {
+                return false;
+            }
+            return holes.iter().all(|h| point_status_rat(&px, &py, h) != PtLoc::In);
+        }
+
+        // 1. Proper crossing check against every boundary edge (exact i128)
+        let all_rings = std::iter::once(outer).chain(holes.iter().map(|h| h.as_slice()));
+        for ring in all_rings.clone() {
+            let n = ring.len();
+            for i in 0..n {
+                if proper_cross128(p, q, ring[i], ring[(i + 1) % n]) {
+                    return false;
+                }
+            }
+        }
+
+        // 2. Collect exact parameter values t in [0, 1] where PQ meets any ring vertex
+        let dx = q[0] as i128 - p[0] as i128;
+        let dy = q[1] as i128 - p[1] as i128;
+        let zero = BigRat::zero();
+        let one = BigRat::from_i128(1);
+        let mut ts: Set<BigRat> = Set::new();
+        let mut interior_hit_verts: Vec<Pt> = Vec::new();
+        ts.insert(zero.clone());
+        ts.insert(one.clone());
+
+        for ring in all_rings {
+            for &v in ring {
+                if on_seg128(p, q, v) {
+                    let t = if dx != 0 {
+                        BigRat::new(BigInt::from_i128(v[0] as i128 - p[0] as i128), BigInt::from_i128(dx))
+                    } else {
+                        BigRat::new(BigInt::from_i128(v[1] as i128 - p[1] as i128), BigInt::from_i128(dy))
+                    };
+                    if t > zero && t < one {
+                        interior_hit_verts.push(v);
+                    }
+                    ts.insert(t);
+                }
+            }
+        }
+
+        // 3. Combinatorial pinch-vertex guard on every strictly-interior vertex hit
+        for v in interior_hit_verts {
+            if !pinch_vertex_traversable(v, p, q, outer, holes) {
+                return false;
+            }
+        }
+
+        // 4. Regularized midpoint test on every open subsegment
+        let ts_vec: Vec<BigRat> = ts.into_iter().collect();
+        let two = BigRat::from_i128(2);
+        let px = BigRat::from_i128(p[0] as i128);
+        let py = BigRat::from_i128(p[1] as i128);
+        let rdx = BigRat::from_i128(dx);
+        let rdy = BigRat::from_i128(dy);
+        for w in ts_vec.windows(2) {
+            let tm = &(&w[0] + &w[1]) / &two;
+            let mx = &px + &(&tm * &rdx);
+            let my = &py + &(&tm * &rdy);
+            if !midpoint_in_regularized_f(&mx, &my, dx, dy, outer, holes) {
+                return false;
+            }
+        }
+        true
+    }
+
 }
 
 #[derive(Clone, Debug)]

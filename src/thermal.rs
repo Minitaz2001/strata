@@ -66,16 +66,27 @@ pub fn solve_network(
             rhs.swap(k, best_row);
         }
         let pivot = mat[k][k];
+        // L0.6: the grounded Laplacian is sparse (banded in storey order), so the elimination only
+        // walks the NONZERO columns of the pivot row. Bit-identical to the dense loop: a skipped
+        // update is `x -= factor * (+-0.0)`, which leaves every nonzero x unchanged and can only
+        // flip the sign of a zero entry of `mat`; zero entries never reach `rhs` (factors are
+        // tested with `!= 0.0`, pivots by magnitude) and `flux` uses the untouched `lap`.
+        let mut nz: Vec<usize> = Vec::new();
         for j in k..n {
             mat[k][j] /= pivot;
+            if mat[k][j] != 0.0 {
+                nz.push(j);
+            }
         }
         rhs[k] /= pivot;
+        let row_k: Vec<f64> = nz.iter().map(|&j| mat[k][j]).collect();
         for i in 0..n {
             if i != k {
                 let factor = mat[i][k];
                 if factor != 0.0 {
-                    for j in k..n {
-                        mat[i][j] -= factor * mat[k][j];
+                    let row_i = &mut mat[i];
+                    for (&j, &v) in nz.iter().zip(&row_k) {
+                        row_i[j] -= factor * v;
                     }
                     rhs[i] -= factor * rhs[k];
                 }
