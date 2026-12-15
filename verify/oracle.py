@@ -1,5 +1,6 @@
 """Independent Python/Shapely/NumPy verification oracle for Strata."""
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -509,6 +510,39 @@ def main():
     g_sep = cli_diff(bk_out, bk_unrated_out)
     assert g_sep["issue_gate_blocked"] is True and "SEPARATION_VIOLATION" in g_sep["blocked_codes"], g_sep
     print("OK 13: L0.7 IFCX export deterministic & area-conserving + fire-separation matrix & SEPARATION_VIOLATION gate")
+    # 14. L0.9 sound lower bound (audit CE1): exact re-check + tamper rejections
+    ce1 = {"schema": "building/1", "certificates": True,
+           "vertices": {"a0": [-2000, 0], "m0": [0, 0], "b0": [2000, 0], "b1": [2000, 1100], "b2": [2000, 1400], "b3": [2000, 2000], "m1": [0, 2000], "a1": [-2000, 2000]},
+           "storeys": [{"id": "L1", "z_mm": 0, "height_mm": 3000,
+                        "rooms": [{"id": "A", "loop": ["a0", "m0", "m1", "a1"]}, {"id": "B", "loop": ["m0", "b0", "b1", "b2", "b3", "m1"]}],
+                        "virtual": [["A", "B"]],
+                        "doors": [{"id": "ex", "a": "b1", "b": "b2", "height": 2100, "rooms": ["B", "OUT"], "exit": {"kind": "public_way"}}]}]}
+    o14 = run_strata(ce1)
+    ok, logs = cert_checker.verify_document(o14, raw_input=ce1)
+    assert ok, logs
+    sl = o14["certificates"]["building_egress"]["sound_lb"]
+    lo_a = next(c for c in sl["claims"] if c["room"] == "A")["lo_m"]
+    assert lo_a <= math.hypot(4000, 1100) / 1000 + 1e-9
+    rej = 0
+    for mut in ("claim_up", "piece_up", "exit_nonzero", "drop_portal", "null_piece"):
+        t = json.loads(json.dumps(o14))
+        s2 = t["certificates"]["building_egress"]["sound_lb"]
+        if mut == "claim_up":
+            s2["claims"][0]["lo"] += 200000
+        elif mut == "piece_up":
+            k = max(range(len(s2["pieces"])), key=lambda i: s2["pieces"][i]["lb"] or 0)
+            s2["pieces"][k]["lb"] += 500000
+        elif mut == "exit_nonzero":
+            s2["pieces"][0]["lb"] = 1
+        elif mut == "drop_portal":
+            s2["portals"] = s2["portals"][1:]
+            s2["pieces"] = [dict(p, portal=p["portal"] - 1) for p in s2["pieces"] if p["portal"] > 0]
+        elif mut == "null_piece":
+            s2["pieces"][-1]["lb"] = None
+        okm, _ = cert_checker.verify_document(t, raw_input=ce1)
+        rej += not okm
+    assert rej == 5, rej
+    print(f"OK 14: L0.9 sound lower bound (CE1 room A {lo_a:.6f} <= true 4.148494) + 5/5 tamper rejections")
 
 
 def virtual_boundaries(raw):

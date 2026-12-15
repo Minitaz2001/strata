@@ -936,6 +936,134 @@ def _verify_continuous_claim(
     return True, f"{room} [{lo_c}, {hi_c}] ({len(leaves)} leaves)", claim_area2_2x
 
 
+def _pt_seg_d2(p: tuple[Fraction, Fraction], a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction]) -> Fraction:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    l2 = dx * dx + dy * dy
+    t = Fraction(0) if l2 == 0 else min(Fraction(1), max(Fraction(0), ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2))
+    ex, ey = p[0] - a[0] - t * dx, p[1] - a[1] - t * dy
+    return ex * ex + ey * ey
+
+
+def _seg_seg_d2(a: tuple, b: tuple) -> Fraction:
+    o = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    d1, d2 = o(a[0], a[1], b[0]), o(a[0], a[1], b[1])
+    d3, d4 = o(b[0], b[1], a[0]), o(b[0], b[1], a[1])
+    if d1 * d2 < 0 and d3 * d4 < 0:
+        return Fraction(0)
+    return min(_pt_seg_d2(a[0], b[0], b[1]), _pt_seg_d2(a[1], b[0], b[1]), _pt_seg_d2(b[0], a[0], a[1]), _pt_seg_d2(b[1], a[0], a[1]))
+
+
+def _le_plus_dist(x: int, y: int, d2_mm: Fraction, per_mm: int) -> bool:
+    """x <= y + sqrt(d2_mm) * per_mm, exactly"""
+    diff = x - y
+    return diff <= 0 or Fraction(diff * diff) <= d2_mm * per_mm * per_mm
+
+
+def _verify_sound_lb(cert: dict[str, Any]) -> tuple[bool, str]:
+    """L0.9 (audit CE1): re-check the straight-line relaxation that lower-bounds TRUE travel.
+
+    Elements are the k equal pieces of every portal plus stair entries. Potentials must satisfy
+    lb(e) <= |e - f| + lb(f) for every pair sharing a room (except pieces whose portals join the same
+    room pair), lb(a) <= stair_wl + lb(b) across stairs, lb = 0 on exit pieces, and an element marked
+    unreachable (null) may not touch a reachable one. Each claim lo(x) <= min_e |x - e| + lb(e)."""
+    sl = cert.get("sound_lb")
+    if sl is None:
+        return True, "no sound_lb"
+    scale = cert["scale"]
+    per_mm = scale // 1000
+    regions = {r["room"]: r for r in cert.get("room_regions", [])}
+    portals = sl.get("portals")
+    pieces = sl.get("pieces")
+    entries = sl.get("stair_entries", [])
+    if not isinstance(portals, list) or not isinstance(pieces, list):
+        return False, "sound_lb missing portals/pieces"
+    by_portal: dict[int, set[int]] = {}
+    ks: dict[int, int] = {}
+    elems: list[tuple[tuple, Any, Any, tuple | None]] = []  # (segment mm, lb, rooms, pair)
+    for pc in pieces:
+        pi, i, k, lb = pc.get("portal"), pc.get("i"), pc.get("k"), pc.get("lb")
+        if not (_is_int(pi) and 0 <= pi < len(portals) and _is_int(k) and k >= 1 and _is_int(i) and 0 <= i < k):
+            return False, f"sound_lb bad piece {pc!r}"
+        if ks.setdefault(pi, k) != k:
+            return False, f"sound_lb portal {pi} has mixed k"
+        by_portal.setdefault(pi, set()).add(i)
+        if lb is not None and (not _is_int(lb) or lb < 0):
+            return False, f"sound_lb bad lb {lb!r}"
+        po = portals[pi]
+        a = (Fraction(po["a_2x_mm"][0], 2), Fraction(po["a_2x_mm"][1], 2))
+        b = (Fraction(po["b_2x_mm"][0], 2), Fraction(po["b_2x_mm"][1], 2))
+        at = lambda j: (a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k)
+        rooms = [po["room_a"]] + ([po["room_b"]] if po.get("room_b") is not None else [])
+        pair = tuple(sorted(rooms, key=str)) if po.get("room_b") is not None else (po["room_a"], None)
+        if po.get("room_b") is None and lb != 0:
+            return False, f"sound_lb exit piece of portal {po.get('id')} must have lb 0"
+        elems.append(((at(i), at(i + 1)), lb, rooms, pair))
+    for pi in range(len(portals)):
+        if by_portal.get(pi) != set(range(ks.get(pi, 0))) or pi not in ks:
+            return False, f"sound_lb portal {pi} is not fully covered by its pieces"
+    stair_ends: dict[str, list[int]] = {}
+    for en in entries:
+        p = (Fraction(en["pt_mm"][0]), Fraction(en["pt_mm"][1]))
+        lb = en.get("lb")
+        if lb is not None and (not _is_int(lb) or lb < 0):
+            return False, f"sound_lb bad entry lb {lb!r}"
+        stair_ends.setdefault(str(en["stair"]), []).append(len(elems))
+        elems.append(((p, p), lb, [en["room"]], None))
+        L = en.get("length_m")
+        if not isinstance(L, (int, float)) or not (L > 0):
+            return False, f"sound_lb bad stair length {L!r}"
+    room_elems: dict[Any, list[int]] = {}
+    for e, (_, _, rooms, _) in enumerate(elems):
+        for r in rooms:
+            room_elems.setdefault(r, []).append(e)
+    INF = None
+    for r, es in room_elems.items():
+        for x in range(len(es)):
+            for y in range(len(es)):
+                e, f = es[x], es[y]
+                if e == f or (elems[e][3] is not None and elems[e][3] == elems[f][3]):
+                    continue
+                le, lf = elems[e][1], elems[f][1]
+                if le is INF:
+                    if lf is not INF:
+                        return False, "sound_lb marks an element unreachable next to a reachable one"
+                    continue
+                if lf is INF:
+                    continue
+                if not _le_plus_dist(le, lf, _seg_seg_d2(elems[e][0], elems[f][0]), per_mm):
+                    return False, f"sound_lb potential infeasible in room {r}: {le} > |e-f| + {lf}"
+    for sid, ends in stair_ends.items():
+        if len(ends) != 2:
+            return False, f"sound_lb stair {sid} needs two entries"
+        L = next(en["length_m"] for en in entries if str(en["stair"]) == sid)
+        wl = math.floor(Fraction(L) * scale)
+        a, b = elems[ends[0]][1], elems[ends[1]][1]
+        if (a is INF) != (b is INF):
+            return False, f"sound_lb stair {sid} joins reachable and unreachable entries"
+        if a is not INF and (a > wl + b or b > wl + a):
+            return False, f"sound_lb stair {sid} potential infeasible"
+    clearance_mm = cert.get("clearance_mm", 0)
+    for c in sl.get("claims", []):
+        r, pt, lo = c.get("room"), c.get("pt_2x_mm"), c.get("lo")
+        if r not in regions or not _is_pt2(pt) or not _is_int(lo) or lo < 0:
+            return False, f"sound_lb bad claim {c!r}"
+        reg = regions[r]
+        outer = [tuple(p) for p in reg["outer_2x_mm"]]
+        holes = [[tuple(p) for p in h] for h in reg["holes_2x_mm"]]
+        if not _in_region(tuple(pt), outer, holes):
+            return False, f"sound_lb claim point {pt} outside room {r}"
+        for ob in _clearance_obstacles_2x(outer, holes, clearance_mm):
+            if all(_cross(ob[i], ob[(i + 1) % len(ob)], tuple(pt)) > 0 for i in range(len(ob))):
+                return False, f"sound_lb claim point {pt} not in F_c of {r}"
+        x = (Fraction(pt[0], 2), Fraction(pt[1], 2))
+        terms = [e for e in room_elems.get(r, []) if elems[e][1] is not INF]
+        if not terms:
+            return False, f"sound_lb claim for {r} has no reachable element"
+        if not all(_le_plus_dist(lo, elems[e][1], _pt_seg_d2(x, elems[e][0][0], elems[e][0][1]), per_mm) for e in terms):
+            return False, f"sound_lb claim {r} lo={lo} exceeds min_e |x-e| + lb(e)"
+    return True, f"sound_lb {len(sl.get('claims', []))} claims over {len(elems)} elements"
+
+
 def verify_certificate(cert: Any) -> tuple[bool, str]:
     """Verify a single `strata.travel_certificate/1` object without trusting the Rust kernel."""
     if not isinstance(cert, dict):
@@ -1271,8 +1399,11 @@ def verify_certificate(cert: Any) -> tuple[bool, str]:
                 if got_a2 != exp_fc_a2:
                     return False, f"F_c area mismatch in {rkey[0]}: covered={got_a2} != exact_F_c={exp_fc_a2}"
 
+    ok_lb, msg_lb = _verify_sound_lb(cert)
+    if not ok_lb:
+        return False, msg_lb
     cc_note = f", {len(cclaims)} continuous" if isinstance(cclaims, list) and cclaims else ""
-    return True, f"verified {len(claims)} claims{cc_note} across {n} nodes and {len(edges)} edges"
+    return True, f"verified {len(claims)} claims{cc_note} across {n} nodes and {len(edges)} edges; {msg_lb}"
 
 
 # ---------------------------------------------------------------------------
@@ -1424,6 +1555,50 @@ def _cross_check_certificate_against_input(
                     )
                 if not matched:
                     return False, f"exit edge {ei} anchor {anchor} ({rn}) not on any valid wide-enough input exit door"
+
+    # 3. L0.9: the sound_lb relaxation must contain every input portal its sub-problem may use; omitting
+    #    one would inflate the lower bound.
+    sl = cert.get("sound_lb")
+    if sl is not None:
+        cert_rooms = {rr["room"] for rr in rr_list}
+        segs = [
+            (tuple(q["a_2x_mm"]), tuple(q["b_2x_mm"]), frozenset([q["room_a"]] + ([q["room_b"]] if q.get("room_b") is not None else [])))
+            for q in sl.get("portals", [])
+        ]
+
+        def covered(a: tuple[int, int], b: tuple[int, int], cands: list) -> bool:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            dd = dx * dx + dy * dy
+            iv = []
+            for s0, s1, _ in cands:
+                if _cross(a, b, s0) == 0 and _cross(a, b, s1) == 0:
+                    t0 = Fraction((s0[0] - a[0]) * dx + (s0[1] - a[1]) * dy, dd)
+                    t1 = Fraction((s1[0] - a[0]) * dx + (s1[1] - a[1]) * dy, dd)
+                    iv.append((min(t0, t1), max(t0, t1)))
+            reach = Fraction(0)
+            for lo, hi in sorted(iv):
+                if lo > reach:
+                    return False
+                reach = max(reach, hi)
+            return reach >= 1
+
+        for sid, plist in by_storey.items():
+            if storey_filter is not None and sid != storey_filter:
+                continue
+            for q in plist:
+                inside = [r for r in q["rooms"] if r in cert_rooms]
+                if not inside:
+                    continue
+                if len(inside) == 1:
+                    other = [r for r in q["rooms"] if r not in cert_rooms]
+                    # exterior exit doors are always sinks; which enclosure doors are sinks is the storey's exit
+                    # determination (an enclosure on the discharge level is not an exit for it), checked by the ibc audit
+                    is_exit = "OUT" in other and q.get("exit") is not None
+                    if not is_exit:
+                        continue
+                need = frozenset(inside)
+                if not covered(q["a_2x"], q["b_2x"], [x for x in segs if x[2] == need]):
+                    return False, f"sound_lb omits input portal {q['id']} ({'/'.join(q['rooms'])})"
     return True, "ok"
 
 

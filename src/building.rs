@@ -1852,7 +1852,7 @@ pub fn compile(doc: &V) -> Res<V> {
     let emit_certs = doc["certificates"] == json!(true);
     let eg_run = building_egress_full(&eg_rooms, &eg_portals, &stair_inputs, &opts)?;
     let be_cert = if emit_certs {
-        Some(build_travel_certificate(&eg_run, &eg_rooms, &stair_inputs, clearance_mm)?)
+        Some(build_travel_certificate(&eg_run, &eg_rooms, &stair_inputs, &eg_portals, clearance_mm)?)
     } else {
         None
     };

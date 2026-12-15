@@ -365,6 +365,8 @@ struct Portal {
 
 struct RoomResult {
     travel: Option<f64>,
+    /// sound lower bound on TRUE travel from the worst point (metres), see egress::relaxed_lower_bounds
+    lb: Option<f64>,
     worst: V,
     path: V,
     exit: Option<String>,
@@ -407,6 +409,7 @@ fn run_sub(inp: &IbcInput, rooms: &[usize], sources: &Set<usize>, portals: &[Por
     }
     let run = building_egress_full(&er, &pi, &[], &inp.opts)?;
     let eps = run.json["eps_bound_m"].as_f64().unwrap_or(0.0);
+    let rlb = crate::egress::relaxed_lower_bounds(&er, &pi, &[], crate::egress::LB_PITCH_MM)?;
     let mut by_room = Map::new();
     for (li, &g) in rooms.iter().enumerate() {
         if !sources.contains(&g) {
@@ -417,6 +420,7 @@ fn run_sub(inp: &IbcInput, rooms: &[usize], sources: &Set<usize>, portals: &[Por
             g,
             RoomResult {
                 travel: rj["travel_m"].as_f64(),
+                lb: run.worst[li].and_then(|w| rlb.at(li, w.0)).map(|v| v as f64 / 2_000_000.0),
                 worst: rj["worst_source"].clone(),
                 path: rj["path"].clone(),
                 exit: run.exit_portal[li].and_then(|k| exit_of[k].clone()),
@@ -424,7 +428,7 @@ fn run_sub(inp: &IbcInput, rooms: &[usize], sources: &Set<usize>, portals: &[Por
         );
     }
     let cert = if emit_cert {
-        Some(build_travel_certificate(&run, &er, &[], inp.opts.clearance_mm)?)
+        Some(build_travel_certificate(&run, &er, &[], &pi, inp.opts.clearance_mm)?)
     } else {
         None
     };
@@ -945,6 +949,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
         let mut load_complete = true;
         let mut unreachable: Vec<String> = Vec::new();
         let (mut max_t, mut max_reach_t, mut max_cp): (Option<f64>, Option<f64>, Option<f64>) = (Some(0.0), None, Some(0.0));
+        let mut max_lb: f64 = 0.0;
         let mut min_acc: Option<usize> = None;
         let occ_rooms: Vec<usize> = area.iter().copied().filter(|&r| occupiable(r)).collect();
         for &r in &occ_rooms {
@@ -959,6 +964,8 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             }
             let res = travel.get(&r);
             let t = res.and_then(|x| x.travel);
+            let t_lb = res.and_then(|x| x.lb);
+            max_lb = max_lb.max(t_lb.unwrap_or(0.0));
             match t {
                 Some(v) => {
                     max_reach_t = Some(max_reach_t.map_or(v, |m| m.max(v)));
@@ -984,6 +991,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 "area_m2": m.area2 as f64 / 2e6,
                 "occupant_load": occ.map(|o| o as i64),
                 "exit_access_travel_m": t,
+                "exit_access_travel_lb_m": t_lb,
                 "worst_point": res.map(|x| x.worst.clone()),
                 "nearest_exit": res.and_then(|x| x.exit.clone()),
                 "exits_accessible": acc,
@@ -1131,7 +1139,16 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                 }
             }
         };
-        let travel_pred = if occ_rooms.is_empty() { "na" } else { cmp_limit(max_t, eps, lim.travel_m) };
+        // pass on the anchored model (an upper bound on true travel at the sampled points); fail only when
+        // the sound relaxation already exceeds the limit (audit CE1: the anchored model alone is not a lower bound)
+        let travel_pred = if occ_rooms.is_empty() {
+            "na"
+        } else {
+            match cmp_limit(max_t, eps, lim.travel_m) {
+                "fail" if max_t.is_some() && lim.travel_m.map_or(false, |l| max_lb <= l) => "undecided",
+                v => v,
+            }
+        };
         let cp_pred = if occ_rooms.is_empty() { "na" } else { cmp_limit(max_cp, eps, lim.common_path_m) };
         let de_pred = if occ_rooms.is_empty() && !has_corridors { "na" } else { cmp_limit(max_de, eps, lim.dead_end_m) };
         let ten_pred = if !tagged || occ_rooms.is_empty() {
@@ -1166,6 +1183,7 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
             "occupant_load": if load_known || load_complete { json!(load as i64) } else { V::Null },
             "occupant_load_complete": load_complete,
             "max_exit_access_travel_m": max_t,
+            "max_exit_access_travel_lb_m": max_lb,
             "max_reachable_travel_m": max_reach_t,
             "max_common_path_m": max_cp,
             "max_dead_end_m": max_de,
@@ -1212,9 +1230,14 @@ pub fn analyze_with_certs(inp: &IbcInput, emit_certs: bool) -> Res<(V, Vec<V>)> 
                     any_incomplete = true;
                 }
                 for cc in cert["continuous_claims"].as_array().into_iter().flatten() {
-                    if let (Some(lo), Some(hi)) = (cc["lo"].as_u64(), cc["hi"].as_u64()) {
-                        max_lo_u = Some(max_lo_u.map_or(lo, |m| m.max(lo)));
+                    if let Some(hi) = cc["hi"].as_u64() {
                         max_hi_u = Some(max_hi_u.map_or(hi, |m| m.max(hi)));
+                    }
+                }
+                // lower end: the sound relaxation (CE1), never the anchored model's lo
+                for lc in cert["sound_lb"]["claims"].as_array().into_iter().flatten() {
+                    if let Some(lo) = lc["lo"].as_u64() {
+                        max_lo_u = Some(max_lo_u.map_or(lo, |m| m.max(lo)));
                     }
                 }
             }

@@ -85,3 +85,24 @@ fn ce4_gate_blocks_undecided_to_fail_but_not_undecided_to_undecided() {
     assert!(g["blocked_codes"].as_array().unwrap().contains(&json!("CAPACITY")));
     assert_eq!(diff(&a, &a).unwrap()["issue_gate_blocked"], false);
 }
+
+/// CE1: open-plan zones A|B (virtual boundary) with one 300 mm exit on B's far wall. The true sup over A is the
+/// straight line from (-2000, 0) to the near door jamb (2000, 1100) = 4.148494 m; the anchored model crosses the
+/// boundary at lattice anchors and the door at its midpoint, so only its hi may be used, and sound_lb must
+/// bracket the truth from below.
+#[test]
+fn ce1_sound_lower_bound_brackets_true_travel() {
+    let doc = json!({"schema":"building/1","certificates":true,
+        "vertices":{"a0":[-2000,0],"m0":[0,0],"b0":[2000,0],"b1":[2000,1100],"b2":[2000,1400],"b3":[2000,2000],"m1":[0,2000],"a1":[-2000,2000]},
+        "storeys":[{"id":"L1","z_mm":0,"height_mm":3000,
+            "rooms":[{"id":"A","loop":["a0","m0","m1","a1"]},{"id":"B","loop":["m0","b0","b1","b2","b3","m1"]}],
+            "virtual":[["A","B"]],
+            "doors":[{"id":"ex","a":"b1","b":"b2","height":2100,"rooms":["B","OUT"],"exit":{"kind":"public_way"}}]}]});
+    let out = compile(&doc, false).unwrap();
+    let cert = &out["certificates"]["building_egress"];
+    let truth = (4000f64.powi(2) + 1100f64.powi(2)).sqrt() / 1000.0;
+    let lo = cert["sound_lb"]["claims"].as_array().unwrap().iter().find(|c| c["room"] == "A").unwrap()["lo_m"].as_f64().unwrap();
+    let hi = cert["continuous_claims"].as_array().unwrap().iter().find(|c| c["room"] == "A").unwrap()["hi_m"].as_f64().unwrap();
+    assert!(lo <= truth && truth <= hi, "[{lo}, {hi}] vs {truth}");
+    assert!(truth - lo < 0.05, "lower bound within the 50 mm piece pitch: {lo}");
+}

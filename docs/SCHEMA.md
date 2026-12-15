@@ -123,7 +123,8 @@ All flags leave every other output key byte-identical when omitted or `false`.
 - `storeys[]`: per storey:
   - `exits[]`: distinct exits serving the storey (either an `exit_enclosure` stack discharging to a public way without re-entering the storey's exit-access area, or a discharging exterior door). Each stack counts as **one** exit regardless of how many doors open into it.
   - `exit_count`, `required_exits`, `required_exits_source`, `min_exits_accessible`, `occupant_load`, `occupant_load_complete`.
-  - `max_exit_access_travel_m`, `max_common_path_m`, `max_dead_end_m`, `dead_end_pockets[]`, `eps_bound_m`, `certified_continuous_travel_m` (when `"certificates": true` is active).
+  - `max_exit_access_travel_m`, `max_exit_access_travel_lb_m`, `max_common_path_m`, `max_dead_end_m`, `dead_end_pockets[]`, `eps_bound_m`, `certified_continuous_travel_m` (when `"certificates": true` is active).
+  - Travel semantics (L0.9, audit CE1): `max_exit_access_travel_m` is the **anchored model** (doors crossed at their midpoint, open-plan boundaries at lattice anchors) and is an upper bound on true travel at the sampled points. `max_exit_access_travel_lb_m` is a **sound lower bound** on true travel (straight-line relaxation over 50 mm portal pieces; exact for convex rooms up to the pitch, conservative for non-convex rooms and clearance > 0). `predicates.travel` passes on the model, fails only when the sound bound exceeds the limit, and is `undecided` between. `certified_continuous_travel_m` = `[max sound_lb lo, max continuous hi]`, a bracket on the true sup.
   - `remoteness`: exact squared integers `separation_sq_mm2`, `diagonal_sq_mm2`, factor `k` (`2` unsprinklered, `3` sprinklered), and `ok` (`k² · sep² >= diag²`).
   - `capacity`: `occupant_load`, `total_capacity_occupants`, `ok_width`, `loss_rule_applies`, `ok_loss_of_one_exit` (IBC 1005.5), `doors_below_min_width`.
   - `unreachable`, `through_tenancy`, `non_exit_exterior_doors`, `enclosure_doors_not_exits`.
@@ -149,6 +150,8 @@ Integer scale `scale = 2_000_000` (1 unit = `0.5 µm`).
 | `room_regions[]` | Per room: `{room, outer_2x_mm, holes_2x_mm}` enabling standalone `F_c` obstacle checks on discrete `vis` edges and leaves. |
 | `continuous_scope` | `"whole_room_exact_fc"` for all `clearance_mm >= 0`. |
 | `continuous_claims[]` | Per reachable `F_c` component: `{room, storey, scale, coord_mode: "sub_scale" \| "rational", fc_boundary_loops, fc_area2_2x_rat, lo, hi, lo_m, hi_m, converged, leaf_count, worst_pt_..., leaves, vertices}` proved via exact branch-and-bound longest-edge bisection over exact `F_c = R ⊖ K`. |
+| `continuous_semantics` | `continuous_claims` bracket the sup over `F_c` of the anchored model; `hi` is a sound upper bound on true travel, `lo` is **not** a lower bound on true travel. |
+| `sound_lb` | L0.9: `{method, pitch_mm, portals[], pieces[{portal, i, k, lb}], stair_entries[{stair, length_m, side, room, pt_mm, lb}], claims[{room, storey, pt_2x_mm, lo, lo_m}]}`. Pieces split each portal into k equal parts; potentials satisfy `lb(e) <= |e-f| + lb(f)` for elements sharing a room (pieces of portals with the same room pair excepted), `lb = 0` on exit pieces. Each claim is a lower bound on true travel from `pt` (which lies in `F_c`). Re-checked exactly by the verifier; `--input` also checks that no input portal was omitted. |
 | `pinched_unreachable_components[]` | Disconnected `F_c` components behind `< 2c` pinches containing no reachable graph node (with exact `fc_area2_2x_rat` and `fc_boundary_loops_2x_rat`). |
 | `empty_fc_rooms[]` | Room ids whose cleared free space `F_c = R ⊖ K` is empty. |
 

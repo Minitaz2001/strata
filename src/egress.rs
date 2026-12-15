@@ -1861,6 +1861,7 @@ pub fn build_travel_certificate(
     run: &EgressRun,
     rooms: &[EgressRoomInput],
     stairs: &[StairInput],
+    portals: &[PortalInput],
     clearance_mm: i64,
 ) -> Res<V> {
     let g = &run.graph;
@@ -2062,6 +2063,24 @@ pub fn build_travel_certificate(
         )?;
     }
 
+    // L0.9: sound lower bound on TRUE travel (the claims above bound the anchored model)
+    let rlb = relaxed_lower_bounds(rooms, portals, stairs, LB_PITCH_MM)?;
+    let mut lb_claims: Vec<V> = Vec::new();
+    for &ri in &reachable_rooms {
+        let mut best: Option<(u128, Pt)> = None;
+        for pt in run.worst[ri].map(|w| w.0).into_iter().chain(run.dense_vis[ri].as_ref().map(|d| d.0)) {
+            if let Some(v) = rlb.at(ri, pt) {
+                if best.map_or(true, |b| v > b.0) {
+                    best = Some((v, pt));
+                }
+            }
+        }
+        if let Some((v, pt)) = best {
+            lb_claims.push(json!({"room": rooms[ri].id, "storey": rooms[ri].storey, "pt_2x_mm": pt, "lo": as_u64(v)?, "lo_m": v as f64 / CERT_SCALE as f64}));
+        }
+    }
+    let sound_lb = rlb.to_json(rooms, portals, stairs, lb_claims)?;
+
     // L0.8: include validated 2x-mm room polygons for every room in the run so any
     // standalone zero-trust verifier can check every discrete `vis` edge against F_c.
     let mut room_regions_json: Vec<V> = Vec::with_capacity(rooms.len());
@@ -2117,6 +2136,8 @@ pub fn build_travel_certificate(
         "room_regions": room_regions_json,
         "claims": claims_json,
         "continuous_scope": "whole_room_exact_fc",
+        "continuous_semantics": "continuous_claims bracket the sup over F_c of the ANCHORED model (doors crossed at midpoints, open-plan boundaries at lattice anchors); hi is a sound upper bound on true travel, lo is not a lower bound on true travel -- use sound_lb",
+        "sound_lb": sound_lb,
         "continuous_claims": continuous_claims,
         "pinched_unreachable_components": pinched_unreachable,
         "empty_fc_rooms": empty_fc_rooms,
@@ -3169,4 +3190,202 @@ fn build_fc_cover_rat(
         "leaves": leaves_json,
         "vertices": vertices_json,
     }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// L0.9 sound lower bound (external audit CE1)
+// ---------------------------------------------------------------------------------------------
+// The graph metric above crosses doors at their midpoint and open-plan boundaries at lattice
+// anchors, so it -- and every bound derived from it, including the continuous `lo` -- describes the
+// anchored model and is an UPPER bound on true travel. A sound LOWER bound comes from a relaxation
+// that can only shorten paths: each portal is cut into k equal pieces of at most `pitch_mm`; any
+// path out of a room crosses one of its pieces (or takes a stair), and the leg inside a room is at
+// least the straight-line distance between the pieces it joins. Dijkstra over pieces + stair
+// entries from the exit pieces gives lb(Q) <= inf over Q of true travel, and for a point x in room R
+// lb(x) = min over elements E of R of |x - E| + lb(E) <= true travel from x, for every clearance
+// (paths in F_c are paths in R). Tight for convex rooms up to the pitch; conservative (straight
+// lines through walls) for non-convex rooms and clearance > 0. The verifier re-checks every
+// inequality exactly.
+
+pub const LB_PITCH_MM: i64 = 50;
+
+pub struct RelaxedLb {
+    pub pitch_mm: i64,
+    /// (portal index, i, k): piece i of k equal pieces of the portal segment
+    pub pieces: Vec<(usize, usize, usize)>,
+    /// stair entries: (stair index, side 0 = room_a / 1 = room_b, room, point in mm)
+    pub entries: Vec<(usize, usize, usize, [f64; 2])>,
+    /// lower bound per element (pieces first, then entries), CERT units; u128::MAX = no route
+    pub lb: Vec<u128>,
+    elem_seg: Vec<([f64; 2], [f64; 2])>,
+    room_elems: Vec<Vec<usize>>,
+}
+
+/// floor(d * 2000) - 2 CERT units: f64 error on |coords| <= 1e8 mm is far below 1e-3 mm
+fn lb_units(d_mm: f64) -> u128 {
+    let u = (d_mm * 2000.0).floor() - 2.0;
+    if u > 0.0 {
+        u as u128
+    } else {
+        0
+    }
+}
+
+fn pt_seg_mm(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 { 0.0 } else { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) };
+    ((p[0] - a[0] - t * dx).powi(2) + (p[1] - a[1] - t * dy).powi(2)).sqrt()
+}
+
+fn seg_seg_mm(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) -> f64 {
+    let o = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    let (d1, d2) = (o(a.0, a.1, b.0), o(a.0, a.1, b.1));
+    let (d3, d4) = (o(b.0, b.1, a.0), o(b.0, b.1, a.1));
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return 0.0;
+    }
+    pt_seg_mm(a.0, b.0, b.1).min(pt_seg_mm(a.1, b.0, b.1)).min(pt_seg_mm(b.0, a.0, a.1)).min(pt_seg_mm(b.1, a.0, a.1))
+}
+
+/// Piece endpoints in mm: a + (b - a) * i / k
+pub fn lb_piece_mm(po: &PortalInput, i: usize, k: usize) -> ([f64; 2], [f64; 2]) {
+    let at = |j: usize| -> [f64; 2] {
+        let t = j as f64 / k as f64;
+        [po.a[0] as f64 + (po.b[0] - po.a[0]) as f64 * t, po.a[1] as f64 + (po.b[1] - po.a[1]) as f64 * t]
+    };
+    (at(i), at(i + 1))
+}
+
+pub fn relaxed_lower_bounds(rooms: &[EgressRoomInput], portals: &[PortalInput], stairs: &[StairInput], pitch_mm: i64) -> Res<RelaxedLb> {
+    let pitch = pitch_mm.max(1) as f64;
+    let mut pieces = Vec::new();
+    let mut elem_seg = Vec::new();
+    let mut room_elems: Vec<Vec<usize>> = vec![Vec::new(); rooms.len()];
+    let mut is_exit = Vec::new();
+    // unordered room pair per piece; stair entries get None. Pieces with the SAME pair share no edge:
+    // touching pieces would otherwise chain at distance 0 and let travel slide along a portal for free,
+    // and every element adjacent to one such piece is adjacent to the other (triangle inequality).
+    let mut pair: Vec<Option<(usize, usize)>> = Vec::new();
+    for (pi, po) in portals.iter().enumerate() {
+        let len = (((po.b[0] - po.a[0]) as f64).powi(2) + ((po.b[1] - po.a[1]) as f64).powi(2)).sqrt();
+        let k = ((len / pitch).ceil() as usize).max(1);
+        for i in 0..k {
+            let e = elem_seg.len();
+            pieces.push((pi, i, k));
+            elem_seg.push(lb_piece_mm(po, i, k));
+            is_exit.push(po.room_b.is_none());
+            let rb = po.room_b.map_or(usize::MAX, |r| r);
+            pair.push(Some((po.room_a.min(rb), po.room_a.max(rb))));
+            room_elems[po.room_a].push(e);
+            if let Some(rb) = po.room_b {
+                room_elems[rb].push(e);
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    let mut stair_link: Vec<(usize, usize, u128)> = Vec::new();
+    for (si, st) in stairs.iter().enumerate() {
+        let (wl, _) = f64_bracket(st.length_m)?;
+        let mut ids = [0usize; 2];
+        for (side, (room, p)) in [(st.room_a, st.entry_a), (st.room_b, st.entry_b)].into_iter().enumerate() {
+            let e = elem_seg.len();
+            let pm = [p[0] as f64, p[1] as f64];
+            entries.push((si, side, room, pm));
+            elem_seg.push((pm, pm));
+            is_exit.push(false);
+            pair.push(None);
+            room_elems[room].push(e);
+            ids[side] = e;
+        }
+        stair_link.push((ids[0], ids[1], wl));
+    }
+    let n = elem_seg.len();
+    let mut elem_rooms: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (r, es) in room_elems.iter().enumerate() {
+        for &e in es {
+            elem_rooms[e].push(r);
+        }
+    }
+    let mut stair_adj: Vec<Vec<(usize, u128)>> = vec![Vec::new(); n];
+    for &(a, b, w) in &stair_link {
+        stair_adj[a].push((b, w));
+        stair_adj[b].push((a, w));
+    }
+    let mut lb = vec![u128::MAX; n];
+    let mut heap = BinaryHeap::new();
+    for e in 0..n {
+        if is_exit[e] {
+            lb[e] = 0;
+            heap.push(CertState { cost: 0, node: e });
+        }
+    }
+    while let Some(CertState { cost, node }) = heap.pop() {
+        if cost > lb[node] {
+            continue;
+        }
+        let mut nbrs: Vec<(usize, u128)> = Vec::new();
+        for &r in &elem_rooms[node] {
+            for &f in &room_elems[r] {
+                if f != node && (pair[f].is_none() || pair[f] != pair[node]) {
+                    nbrs.push((f, lb_units(seg_seg_mm(elem_seg[node], elem_seg[f]))));
+                }
+            }
+        }
+        nbrs.extend(stair_adj[node].iter().copied());
+        for (f, w) in nbrs {
+            let nd = cost + w;
+            if nd < lb[f] {
+                lb[f] = nd;
+                heap.push(CertState { cost: nd, node: f });
+            }
+        }
+    }
+    Ok(RelaxedLb { pitch_mm, pieces, entries, lb, elem_seg, room_elems })
+}
+
+impl RelaxedLb {
+    /// Sound lower bound (CERT units) on true travel from the point `x_2x` (2x mm) in `room`.
+    pub fn at(&self, room: usize, x_2x: Pt) -> Option<u128> {
+        let x = [x_2x[0] as f64 / 2.0, x_2x[1] as f64 / 2.0];
+        self.room_elems[room]
+            .iter()
+            .filter(|&&e| self.lb[e] < u128::MAX)
+            .map(|&e| lb_units(pt_seg_mm(x, self.elem_seg[e].0, self.elem_seg[e].1)) + self.lb[e])
+            .min()
+    }
+
+    /// Certificate section: the relaxation's elements with their potentials, plus per-room claims.
+    pub fn to_json(&self, rooms: &[EgressRoomInput], portals: &[PortalInput], stairs: &[StairInput], claims: Vec<V>) -> Res<V> {
+        let u = |v: u128| -> Res<V> { Ok(if v == u128::MAX { V::Null } else { json!(as_u64(v)?) }) };
+        let np = self.pieces.len();
+        let portals_json: Vec<V> = portals
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id, "a_2x_mm": [2 * p.a[0], 2 * p.a[1]], "b_2x_mm": [2 * p.b[0], 2 * p.b[1]],
+                    "room_a": rooms[p.room_a].id, "room_b": p.room_b.map(|r| rooms[r].id.clone()),
+                })
+            })
+            .collect();
+        let mut pieces_json = Vec::with_capacity(np);
+        for (e, &(pi, i, k)) in self.pieces.iter().enumerate() {
+            pieces_json.push(json!({"portal": pi, "i": i, "k": k, "lb": u(self.lb[e])?}));
+        }
+        let mut entries_json = Vec::with_capacity(self.entries.len());
+        for (j, &(si, side, room, p)) in self.entries.iter().enumerate() {
+            entries_json.push(json!({
+                "stair": stairs[si].id, "length_m": stairs[si].length_m, "side": side, "room": rooms[room].id,
+                "pt_mm": [p[0] as i64, p[1] as i64], "lb": u(self.lb[np + j])?,
+            }));
+        }
+        Ok(json!({
+            "method": "straight-line relaxation over portal pieces: a sound lower bound on true travel for any clearance",
+            "pitch_mm": self.pitch_mm,
+            "portals": portals_json,
+            "pieces": pieces_json,
+            "stair_entries": entries_json,
+            "claims": claims,
+        }))
+    }
 }
