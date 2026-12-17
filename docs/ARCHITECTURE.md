@@ -133,8 +133,8 @@ The compact IR shows a modest advantage for small models on tiny `n`, while rich
 
 | Layer | What | Where |
 |---|---|---|
-| Rust | 75 tests: kernel, L0.3, L0.4, L0.5, prism, L0.6 (`i128` fuzz vs `BigRat`, IBC, exit-aware gate, certificates), L0.7 (continuous cover, fire separations, IFCX), L0.8 (`F_c` `305 mm` covers, pinched components, angled walls, dead-end corridors, >1 MiB ABI) | `tests/*.rs` |
-| Independent oracle | 13 checks: Shapely 2LSB, voxel Betti, clearance paths, monotonicity, multi-portal, dense worst case, scene vs Shapely, exit-aware gate, L0.8 airtight certificates (`0` & `305 mm` + `--input` + 14/14 tamper rejections), IFCX & separations | `verify/oracle.py` |
+| Rust | 82 tests: kernel, L0.3, L0.4, L0.5, prism, L0.6 (`i128` fuzz vs `BigRat`, IBC, exit-aware gate, certificates), L0.7 (continuous cover, fire separations, IFCX), L0.8 (`F_c` `305 mm` covers, pinched components, angled walls, dead-end corridors, >1 MiB ABI), audit CE & S3–S5 suites | `tests/*.rs` |
+| Independent oracle | 15 checks: Shapely 2LSB, voxel Betti, clearance paths, monotonicity, multi-portal, dense worst case, scene vs Shapely, exit-aware gate, airtight certificates (`0` & `305 mm` + `--input` + 16/16 tamper rejections), sound lower bound (5/5 tamper rejections), IFCX, separations, IFC4 → BCF round trip | `verify/oracle.py` |
 | Standalone proof checker | Zero-dep zero-trust verifier (`compiled.json` standalone + `--input model.json`) of edge validity inside `F_c`, geometric brackets, dual potentials, primal witnesses, continuous `F_c` covers, portals `>= 2c`, and IBC verdicts | `verify/check_certificate.py` |
-| Practitioner acceptance | 16 revisions on a 5-storey, 75-room Brooklyn walk-up (7 regressions blocked, 9 non-blocking passed) | `strata-sprints/s3_ibc/brooklyn_ibc.py` |
-| Embedded kernel & UI | Staleness check, Node zero-import WASM harness (6 fixtures + scene/certs/IFCX + >1 MiB `input_buf`), headless Edge self-test (6 presets, 6 modes, in-browser `0`/`305 mm` JS cert verifier + 6/6 live tamper suite) | `studio/verify_studio.py` |
+| Internal acceptance suite | 16 authored revisions on a 6-storey, 74-room Brooklyn walk-up (7 regressions blocked, 9 non-blocking passed) | `fixtures/brooklyn_walkup.json` |
+| Embedded kernel & UI | Staleness check, Node zero-import WASM harness (6 fixtures + scene/certs/IFCX + >1 MiB `input_buf`), headless Edge self-test (6 presets, 6 modes, in-browser `0`/`305 mm` JS cert verifier + 6-case browser tamper subset) | `studio/verify_studio.py` |

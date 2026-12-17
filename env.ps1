@@ -1,8 +1,9 @@
-# Dot-source this file on Windows PowerShell before running cargo:
+# Optional helper on Windows PowerShell when using a custom Rust toolchain root:
+#   $env:STRATA_RUST_ROOT = "C:\path\to\rust-root"
 #   . .\env.ps1
-$localRust = Join-Path (Split-Path $PSScriptRoot -Parent) "bimkernel\strata\l0"
-if (Test-Path (Join-Path $localRust ".cargo\bin\cargo.exe")) {
-    $env:RUSTUP_HOME = Join-Path $localRust ".rustup"
-    $env:CARGO_HOME  = Join-Path $localRust ".cargo"
+# If STRATA_RUST_ROOT is unset, the standard system `cargo` on PATH is used.
+if ($env:STRATA_RUST_ROOT -and (Test-Path (Join-Path $env:STRATA_RUST_ROOT ".cargo\bin\cargo.exe"))) {
+    $env:RUSTUP_HOME = Join-Path $env:STRATA_RUST_ROOT ".rustup"
+    $env:CARGO_HOME  = Join-Path $env:STRATA_RUST_ROOT ".cargo"
     $env:Path = "$env:CARGO_HOME\bin;" + $env:Path
 }

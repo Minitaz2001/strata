@@ -2,7 +2,7 @@
 
 # Strata L0.2 / section studio
 
-[Launch the offline 3D studio](Studio.html) · [Rust kernel](src/prism.rs) · [Measurements](reconstruction.csv) · [Changed footprints](drift.csv)
+*(Archived L0.2 notes; the current browser studio is [`studio/Strata-Studio.html`](../studio/Strata-Studio.html) and the prism backend lives in [`src/prism.rs`](../src/prism.rs).)*
 
 ## Try the counterexample
 
@@ -10,7 +10,7 @@ Open Split studio. Hide the roof and separate the rooms. The orange passage foll
 
 Select Esplanades / 17.65 m. Red polygons are the 13 excluded rooms in a 60-outline input. Retry full input to see the original conflict. Try 1 mm junction repair to recompile all 60. Expand the list of insertions. Undo restores the excluded preview. Try Medical clinic / 4.57 m for a case that still fails. Source lets you load an exported JSON, revise the loops and recompile. Export complex downloads both source and computed sparse operators. Model changes are in memory only. Switching models clears edits. WebGL2 and WebAssembly are required.
 
-![Esplanades inspection](esplanades.png)
+*(Esplanades inspection figure from the archived L0.2 studio build.)*
 
 ## What changed
 
@@ -52,7 +52,7 @@ The display pipeline can create, amplify and suppress intersections. Preserve th
 
 See studio.json for the minimal example. The prism/1 schema uses named integer [x,y] vertices in millimetres, room loops without a repeated closing vertex, and a roof height in mm at the origin. Each slope component is mm of rise per metre. The base is z = 0. Output vertex coordinates are integer micrometres. Each sparse matrix is a list of columns containing [row, sign] entries. B3 columns follow room order. Face IDs are revision-local. Doors specify named endpoints, height from the floor, and an unordered room pair. OUT denotes the unassigned side of a single-sided segment. Gaps, courtyards and the actual exterior are not disambiguated. No such door inference is made on the imported contours.
 
-The 3.1 m extrusions are assumptions. Net room contours leave gaps for walls. The viewer does not reconstruct wall solids, actual sloped roofs, multiple connected levels, holes, or thermal properties from the IFC. The new backend computes geometry, topology and door connectivity. The thermal solver remains in [Cell lab](Cell-lab.html). Straight plan segments, one simple loop per room, 256 rooms, 4,000 loop vertices, ±1,000,000 mm input coordinates and a 1 MiB browser source cap apply. Use a local coordinate frame for large sites.
+The 3.1 m extrusions are assumptions. Net room contours leave gaps for walls. The viewer does not reconstruct wall solids, actual sloped roofs, multiple connected levels, holes, or thermal properties from the IFC. The new backend computes geometry, topology and door connectivity. The thermal solver remained in the earlier Cell Lab prototype. Straight plan segments, one simple loop per room, 256 rooms, 4,000 loop vertices, ±1,000,000 mm input coordinates and a 1 MiB browser source cap apply. Use a local coordinate frame for large sites.
 
 ## Verification and rebuild
 

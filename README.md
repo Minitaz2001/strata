@@ -1,8 +1,11 @@
 # Strata
 
-**An exact cellular building kernel and IBC Chapter 10 plan-check engine in zero-dependency Rust/WASM.**
+**An exact-arithmetic building kernel and IBC Chapter 10 compliance merge gate in Rust/WASM.**
 
-Strata compiles a building into parallel exact geometric structures cross-checked against one integer/rational cell complex `(B1, B2, B3)` by exact equalities (`B1·B2 = 0`, `B2·B3 = 0`, overlay area == 2LSB area == room area as `BigRat` equalities). On top of that substrate it computes clearance-aware egress with independently checkable travel certificates, IBC 2021 Chapter 10 exit semantics, and a re-fragmentation-invariant semantic diff with an exit-aware issue gate. No floating point decides topology, visibility, or a gate.
+Strata compiles a building model into an integer/rational cellular complex (`B1`, `B2`, `B3`) cross-checked by exact equalities (`B1·B2 = 0`, `B2·B3 = 0`, exact `BigRat` area conservation). On top of that substrate it evaluates IBC 2021 Chapter 10 egress rules with independently checkable travel certificates and a split-invariant revision gate that blocks compliance regressions (lost exit, travel distance over limit, dead-end corridors, separation failures) while passing cosmetic wall splits and room renames. No floating-point threshold decides topology, visibility, or a compliance gate.
+
+- **How it was built:** Built with Claude Code. I own the specification, compliance-rule design, verification architecture, and reported results.
+- **Repository layout & attribution:** Strata's own kernel, IBC compliance engine, standalone certificate verifier, offline studio, and 18-page technical report live in `src/`, `tests/`, `verify/`, `studio/`, and `docs/`. The `bim/` directory vendors **BIMCraft** ([IPedrax/BIMCraft](https://github.com/IPedrax/BIMCraft), MIT OR Apache-2.0, see [`bim/VENDOR.md`](bim/VENDOR.md)) for native Revit/IFC authoring integration; vendored upstream code accounts for the majority of files in the repository.
 
 **Open [`studio/Strata-Studio.html`](studio/Strata-Studio.html) in any modern browser.** It is one offline file: the release WASM kernel and six fixtures (including the 6-storey Brooklyn walk-up) are embedded, with no server, CDN, or `node_modules`. Every number on screen—including the in-browser certificate verifier and IFCX export—runs live in your tab.
 
@@ -42,53 +45,33 @@ and figure pipeline in `docs/paper`; renders by Sculta + Jolteon from the projec
 | Check / Benchmark | Result |
 |---|---|
 | Rust test suite | **82 / 82** (`cargo test --locked --release`) |
-| Independent oracle (`verify/oracle.py`) | **15 / 15** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, discrete + `F_c` `0`/`305 mm` continuous certificates + `--input` + **16/16** tamper rejections, IFCX conservation, 1.0 sound lower bound + **5/5** tamper rejections, IFC4 → BCF round trip on BIMCraft-authored IFC) |
-| BIMCraft integration (`integrations/bimcraft/test_integration.py`) | the Strata Check PyAddin runs inside `bimcraft-cli mcp`; deleting an interior door blocks `LOST_EXIT` and selects the rooms |
-| Practitioner acceptance (Brooklyn walk-up) | **16 / 16** revisions classified cleanly: 7/7 real code regressions blocked, 9/9 non-blocking edits passed (zero misses, zero false alarms) |
-| Performance (`i128` visibility + sparse thermal + ID maps, byte-identical answers) | `corr_48`: **53.98 s → 0.171 s (316×)**; `rect_r64_s1`: **21.45 s → 0.091 s (235×)**; `rect_r64_s8` (512 rooms): **164.96 s → 0.739 s (223×)**; `tall_r16_s256` (256 storeys, 4,096 rooms): **76.77 s → 4.078 s (18.8×)** |
+| Independent oracle (`verify/oracle.py`) | **15 / 15** checks (Shapely 2LSB, voxel cubical Betti, brute-force geodesics, scene vs Shapely, exit-aware + separation diff gate, discrete + `F_c` `0`/`305 mm` continuous certificates with 16/16 tamper rejections, sound lower bound with 5/5 tamper rejections, IFCX conservation, IFC4 → BCF round trip) |
+| BIMCraft integration (`integrations/bimcraft/test_integration.py`) | Strata Check PyAddin runs inside `bimcraft-cli mcp`; deleting an interior door blocks `LOST_EXIT` and selects the affected rooms |
+| Internal acceptance suite (Brooklyn walk-up, 74 rooms) | **16 / 16** authored revisions classified cleanly: 7/7 regressions blocked, 9/9 non-blocking edits passed |
 | Global homology | tower `[1,0,0,0]`, atrium `[1,0,1,0]`, 3-storey ring `[1,1,0,0]`, Brooklyn walk-up `[1,0,0,0]` |
 | Whole-room continuous egress (`wide_hole`) | **`0 mm`: `[13.313708, 13.313709] m`** (`13.313708 m` analytic); **`305 mm`: `[13.723510, 13.723513] m`** over exact `F_c = R ⊖ K` (16-gon `K`) |
-| 64-column office, `305 mm` (audit CE5) | **14 s, converged `[44.344359, 44.344359] m`** (L0.8: unconverged `[44.34, 82.31] m`) |
-| Brooklyn walk-up certificates (`74` rooms, all converged, 0.2–0.3 s) | **`0 mm`: `L5_A_Bed [55.755401, 55.755406] m`**; **`305 mm`: `L5_A_Bed [56.701442, 56.701448] m`** (verified standalone & `--input`); sound lower bound `53.05 m` / `52.62 m` (non-convex unit: conservative) |
-| Studio | Single offline HTML, 6 presets, 6 view modes + `0`/`305 mm` JS cert verifier + live 6/6 tamper self-test + growable WASM ABI + Load JSON / Export IFCX, rebuilt byte-identically, self-test PASS in Node & headless Edge |
+| 64-column office, `305 mm` (audit CE5) | **14 s, converged `[44.344359, 44.344359] m`** |
+| Brooklyn walk-up certificates (`74` rooms, all converged, 0.2–0.3 s) | **`0 mm`: `L5_A_Bed [55.755401, 55.755406] m`**; **`305 mm`: `L5_A_Bed [56.701442, 56.701448] m`** (verified standalone & `--input`) |
+| Studio | Single offline HTML, 6 presets, 6 view modes + in-browser JS cert verifier (6-case browser tamper self-test) + growable WASM ABI + Load JSON / Export IFCX, self-test PASS in Node & headless Edge |
 
-## L0.8: what changed
-
-- **Explicit exact `F_c = R ⊖ K` materialization & continuous covers at ALL `clearance_mm >= 0` (`"continuous_scope": "whole_room_exact_fc"`).** Uses `LevelOverlay` over `∂R` and wall-edge 16-gon obstacles `e ⊕ K` to extract exact free-space boundary loops (`fc_boundary_loops`, `fc_area2_2x_rat`), honestly recording pinched-off unreachable pockets (`pinched_unreachable_components`) and cleared-empty rooms (`empty_fc_rooms`), with exact `sub_scale` or `BigRat` `"rational"` fallback for arbitrary angled wall intersections.
-- **Zero-trust end-to-end verifier (`verify/check_certificate.py [--input model.json]`).** Standalone mode now also verifies every discrete `vis` edge stays strictly inside `F_c` (via `room_regions[]`), checks leaf obstacle disjointness and `∂(Σ T_i) == ∂F_c` at both `0 mm` and `305 mm`, and validates `pinched_unreachable_components` and `empty_fc_rooms` directly against exact `F_c`; `--input model.json` additionally cross-checks room polygons, portal anchor widths (`>= 2c`), and raw IBC Chapter 10 verdicts (expanding `verify/oracle.py` to **16/16** tamper rejections).
-- **IBC 1020.5 dead-end corridor limit (`"corridor": true`, `code.limits.dead_end_m`/`dead_end_ft`).** Computes connected dead-end corridor pockets outside the two-way biconnected block (`max_dead_end_m`, `dead_end_pockets[]`, `predicates.dead_end`, `DEAD_END_OVER_LIMIT` in `strata.diff/1`), plus `certified_continuous_travel_m` on `ibc/1` storeys when `"certificates": true`.
-- **Growable WASM ABI & Studio L0.8 (`src/lib.rs`, `studio/`).** Added `input_buf(len)`, `alloc(len)`, and `dealloc(ptr, len)` alongside legacy `input()` so >1 MiB custom JSONs work in Node & browser; upgraded Studio JS verifier for both `0`/`305 mm` `F_c` covers and added a live **Run Tamper Self-Test** (`6/6 REJECTED ✓`).
-
-## L0.7: what changed
-
-- **Whole-room certified continuous travel (`continuous_claims[]`, `clearance_mm == 0`).** Exact dyadic longest-edge branch-and-bound over each reachable room's CW triangulation (`S <= 16384`), evaluating exact scaled `i128` visibility to room graph nodes and proving `lo_cont <= max_{p in R} d(p) <= hi_cont` via exact canonical-line 1-chain boundary equality (`∂(Σ T_i) == ∂R`, proving zero overlap, zero gaps, and exact area conservation even across bisection T-junctions). `c > 0` honestly records `"continuous_scope": "clearance_0_only"`. Upgraded [`verify/check_certificate.py`](verify/check_certificate.py), in-browser JS verifier, and `verify/oracle.py` (+4 continuous-cover tamper rejections including equal-area overlap forgery).
-- **Exact fire-separation & compartment matrix (`src/separation.rs`, opt-in).** Evaluates `fire_rating_hr` (exact decimal rational) and `stc` across BOTH horizontal shared walls (`wall_ratings`) and vertical `slabs_2lsb` interfaces (`slab_rating_hr` / `slab_stc`) against `code.separations`, partitioning rooms into fire compartments via union-find and hooking `SEPARATION_VIOLATION` into `strata.diff/1`.
-- **IFC5 / IFCX component-layer export (`src/ifcx.rs`).** Deterministic canonical `ifcx/1` ECS component graph (`bsi::ifc::class`, `bsi::ifc::prop::*`, `bsi::ifc::usd::mesh`, `strata::*`) via `"ifcx": true` or `--ifcx <in.json>`.
-- **Practitioner Studio upgrade (`studio/Strata-Studio.html`).** Added `fixtures/brooklyn_walkup.json` (6th preset), **IBC Code & Certificates** view mode (`6`), in-browser JS independent certificate verifier (`CERTIFIED ✓`), **Load JSON…** file picker, and **Export IFCX** download.
-
-## L0.6: what changed
-
-- **Exact `i128` visibility & sparse thermal (18.8×–316× speedup, byte-identical outputs).** Replaced per-midpoint `BigRat` allocations in the hottest visibility loop with exact `i128` doubled-lattice sector tests (differentially fuzzed against the `BigRat` reference across 24,000+ random segments), replaced dense `O(N³)` Gauss–Jordan with sparse elimination, and replaced `O(N)` id scans with `HashMap` lookups.
-- **IBC 2021 Chapter 10 exit semantics (`src/ibc.rs`, opt-in via `code` or tags).** Distinguishes exit-enclosure stacks discharging to a public way from `court`/`yard`/`roof` doors, computes exit-access travel (stopping at the enclosure door, excluding through-tenancy routes), room-level common path via iterative Hopcroft–Tarjan biconnected blocks, exact integer remoteness (`k² · sep² >= diag²`), exact decimal-rational occupant loads (`ceil(area / factor)`), and IBC 1005.3/1005.5 exit capacity + loss-of-one-exit checks.
-- **Exit-aware issue gate (`src/lineage.rs`).** Demotes non-enclosure `HOST_CHANGED` to `advisory_codes` while keeping `HOST_CHANGED` blocking on `exit_enclosure` walls, and blocks on any IBC predicate flipping `pass -> fail/undecided` (`LOST_EXIT`, `TRAVEL_OVER_LIMIT`, `COMMON_PATH_OVER_LIMIT`, `REMOTENESS`, `CAPACITY`, `THROUGH_TENANCY`). Pre-existing failures present in both revisions are reported as `IBC_PREEXISTING_FAILURE` (advisory) rather than blocking unrelated edits.
-- **Proof-carrying travel certificates (`"certificates": true`).** Emits `strata.travel_certificate/1` (for `building_egress` and per-storey `ibc_exit_access`) with exact integer edge brackets at scale `K = 2_000_000`, feasible dual potentials, and primal witness paths. Verified independently by [`verify/check_certificate.py`](verify/check_certificate.py) (zero third-party dependencies).
-- **Schema reference.** Documented in [`docs/SCHEMA.md`](docs/SCHEMA.md); architecture and bit budgets in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Schema and architecture details are documented in [`docs/SCHEMA.md`](docs/SCHEMA.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and [`docs/V1.md`](docs/V1.md).
 
 ## Quickstart
 
-```powershell
-. .\env.ps1                                   # only if using the sibling local toolchain
-cargo test --locked --release                 # 75 tests
+Requires standard Rust (`cargo`) and Python 3.10+ (`shapely` for `verify/oracle.py`; `verify/check_certificate.py` uses only the Python standard library).
+
+```bash
+cargo test --locked --release                 # 82 tests
 cargo build --locked --release
-.\target\release\strata-l0.exe fixtures\three_storey_ring.json
-.\target\release\strata-l0.exe --ifcx fixtures\brooklyn_walkup.json
-.\target\release\strata-l0.exe --diff rev_a_out.json rev_b_out.json
+./target/release/strata-l0 fixtures/three_storey_ring.json
+./target/release/strata-l0 --ifcx fixtures/brooklyn_walkup.json
+./target/release/strata-l0 --diff rev_a_out.json rev_b_out.json
 
-..\bimkernel\.venv\Scripts\python.exe verify\oracle.py        # 13/13 independent oracle checks
-python verify\check_certificate.py compiled_with_certs.json --input model.json   # standalone or full zero-trust check
+python verify/oracle.py                       # 15 independent oracle checks
+python verify/check_certificate.py compiled_with_certs.json --input model.json
 
-python studio\build_studio.py                 # cargo wasm32 build + embed -> studio\Strata-Studio.html
-..\bimkernel\.venv\Scripts\python.exe studio\verify_studio.py # staleness, Node WASM, headless Edge self-test
+python studio/build_studio.py                 # cargo wasm32 build + embed -> studio/Strata-Studio.html
+python studio/verify_studio.py                # staleness, Node WASM, headless Edge self-test
 ```
 
 ## Module map (`src/`)
